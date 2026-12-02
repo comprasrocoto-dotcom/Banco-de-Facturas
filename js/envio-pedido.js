@@ -58,6 +58,15 @@
   // La unidad es la de COMPRA que ya maneja el sistema (articulos.unimedida_compra; si no, la guardada en la linea). NO se convierte ni se inventa.
   function unidadDe(linea, unidades) { return t((unidades && linea && unidades[linea.codigo]) || (linea && linea.unidad)); }
 
+  // (02/12/2026) HORA DESDE LA QUE LA SEDE RECIBE MERCANCIA (pedidos.hora_recepcion 'HH:MM', obligatoria al crear el pedido):
+  // '07:30' -> '7:30 a. m.'; '13:00' -> '1:00 p. m.'; '12:00' -> '12:00 m.'. Vacio o mal escrito -> ''.
+  function horaTexto(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(t(hhmm)); if (!m) return '';
+    const h = Number(m[1]), mi = m[2]; if (h > 23 || Number(mi) > 59) return '';
+    if (h === 12 && mi === '00') return '12:00 m.';
+    return (h % 12 || 12) + ':' + mi + (h < 12 ? ' a. m.' : ' p. m.');
+  }
+
   // datos: { pedido, proveedor, lineas:[{codigo,insumo,cantidad,unidad}], unidades:{codigo:unidad}, empresa, marca, intento, detalleWhatsapp, enlacePdf }
   //   marca: (03/11/2026) Rocoto y 123 wok comparten sedes (ej. Laureles): el asunto y los textos dicen de que marca es el pedido
   //   enlacePdf: enlace CORTO (https://<dominio>/p/<codigo>) para abrir el PDF de la orden desde WhatsApp; sin emojis (en WhatsApp Web llegaban como "�").
@@ -66,7 +75,7 @@
   function armarMensajes(datos) {
     const p = (datos && datos.pedido) || {}, prov = (datos && datos.proveedor) || {};
     const nombre = t(prov.razon_social || prov.nombre_comercial || p.proveedor_texto || p.proveedor);
-    const numero = t(p.numero), fecha = fechaCorta(p.fecha), obs = t(p.observacion_pedido), empresa = t(datos && datos.empresa), marcaN = t(datos && datos.marca).toUpperCase();
+    const numero = t(p.numero), fecha = fechaCorta(p.fecha), obs = t(p.observacion_pedido), horaRec = horaTexto(p.hora_recepcion), empresa = t(datos && datos.empresa), marcaN = t(datos && datos.marca).toUpperCase();
     const items = ((datos && datos.lineas) || []).map((l) => ({ producto: t(l.insumo || l.codigo), cantidad: cantidadTexto(l.cantidad), unidad: unidadDe(l, datos.unidades) }));
     const reenvio = Number(datos && datos.intento) > 1, detalleWa = !(datos && datos.detalleWhatsapp === false), enlacePdf = t(datos && datos.enlacePdf);
     // 2do envio = "REENVÍO", 3ro = "REENVÍO 2"...: asi la cola (que descarta lo identico del mismo dia) no confunde un reenvio con el envio anterior
@@ -78,6 +87,7 @@
       'Buen día,', '',
       `Compartimos nuestro pedido correspondiente a la fecha ${fecha}.`, '',
       `PEDIDO: ${numero}`, ...(marcaN ? [`MARCA: ${marcaN}`] : []), '',
+      ...(horaRec ? [`RECIBIMOS MERCANCÍA DESDE LAS ${horaRec.toUpperCase()} (desde esa hora hay personal en la sede para recibir y revisar el pedido).`, ''] : []),
       'Detalle:', '', detalleCorreo, '',
       ...(obs ? [`Observaciones: ${obs}`, ''] : []),
       'Agradecemos confirmar disponibilidad y fecha estimada de entrega.', '',
@@ -88,6 +98,7 @@
       'Hola, buen día.', '',
       `Compartimos el pedido #${numero}${marcaN ? ` de *${marcaN}*` : ''}.`, '',
       `Fecha: ${fecha}`, '',
+      ...(horaRec ? [`Recibimos mercancía desde las *${horaRec}* (desde esa hora hay personal en la sede para recibir).`, ''] : []),
       ...(detalleWa ? ['Detalle:', '', ...items.map((i) => `• ${i.producto} — ${i.cantidad}${i.unidad ? ' ' + i.unidad : ''}`), ''] : []),
       ...(obs ? [`Observaciones: ${obs}`, ''] : []),
       ...(enlacePdf ? ['Abrir orden de compra (PDF):', enlacePdf, ''] : []),
@@ -152,6 +163,6 @@
   // Numero de intento del proximo envio de un canal (1 = primero). Solo cuentan los que SI salieron: uno que fallo antes de enviarse no es un "reenvio".
   const proximoIntento = (envios, canal) => (envios || []).filter((e) => e && e.canal === canal && e.estado !== 'error').length + 1;
 
-  return { validarCorreo, validarWhatsapp, contacto, fechaCorta, cantidadTexto, unidadDe, armarMensajes, enlaceWhatsapp, rutaPdf, codigoPdf, enlaceCorto,
+  return { validarCorreo, validarWhatsapp, contacto, fechaCorta, cantidadTexto, unidadDe, armarMensajes, horaTexto, enlaceWhatsapp, rutaPdf, codigoPdf, enlaceCorto,
     ETIQUETAS, estadoCorreoDeCola, estadoPorCanal, estadoPedido, canalesYaEnviados, proximoIntento };
 });
