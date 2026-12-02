@@ -602,6 +602,8 @@ async function nuevoPedido(){
   // (20/11/2026) antes era new Date().toISOString() = fecha UTC: desde las 7 p. m. de Colombia el pedido salia con fecha de MAÑANA
   const hoy=(typeof BancoUtils!=="undefined" && BancoUtils.hoyColombia) ? BancoUtils.hoyColombia() : new Date().toLocaleDateString("en-CA",{timeZone:"America/Bogota"});
   $("np_fecha").value=hoy; $("np_entrega").value=""; $("np_obs").value=""; $("np_resp").value="";
+  // (02/12/2026) hora desde la que la sede recibe mercancia: OBLIGATORIA y SIN valor por defecto (cada pedido la elige: asi no queda "11" para todo)
+  { const sh=$("np_hora"); if(sh){ if(sh.options.length<=1){ for(let m=4*60;m<=20*60;m+=30){ const v=String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0"); const o=document.createElement("option"); o.value=v; o.textContent=(typeof EnvioPedido!=="undefined"&&EnvioPedido.horaTexto)?EnvioPedido.horaTexto(v):v; sh.appendChild(o); } } sh.value=""; } }
   $("np_tipo").value="Pedido";   // (06/10/2026) tipo por defecto al abrir; antes arrancaba en Requisicion o con el ultimo usado (Clonar lo cambia despues)
   if(!provs.length){
     // Se pide por paginas: la API corta en 1.000 filas y maximos_minimos ya tiene mas.
@@ -1122,6 +1124,7 @@ async function guardarPedido(){
 async function guardarPedidoUnaVez(){
   if(!(await revisarMaximos())) return;
   const prov=Number($("np_prov").value||0);
+  if($("np_hora") && !$("np_hora").value){$("np_err").textContent="Falta la hora: ¿desde qué hora hay alguien en la sede para RECIBIR la mercancía? (la hora en que llega la primera persona que puede recibir, no la de abrir al público)."; $("np_hora").focus(); return;}
   if(!prov){$("np_err").textContent="Elegí el proveedor (el sistema no pudo adivinarlo solo: el artículo tiene varios proveedores posibles, o ninguno registrado todavía).";return;}
   const L=listaArticulos();
   const filas=[];
@@ -1167,6 +1170,7 @@ async function guardarPedidoUnaVez(){
       tipo:$("np_tipo").value, fecha_entrega:$("np_entrega").value||null,
       responsable:$("np_resp").value||null,
       observacion_pedido:[$("np_obs").value||"", obsExtra, nota||""].filter(Boolean).join(" · ")||null,
+      hora_recepcion:($("np_hora")&&$("np_hora").value)||null,   // (02/12/2026) desde que hora la sede recibe mercancia
       estado:"pendiente", subido_por:usuario.id
     }).select("id").single();
     if(ins.error) throw new Error(ins.error.message);
@@ -2267,7 +2271,7 @@ async function ordenCompra(id, opciones){
          <div class="lin"><span class="k">Sede:</span>${p.sede_texto||sede.nombre||""}</div>
          <div class="lin"><span class="k">Dirección:</span>${sede.direccion||"—"}</div>
          <div class="lin"><span class="k">Teléfono:</span>${sede.telefono||"—"}</div>
-         <div class="lin"><span class="k">Horario:</span>${sede.hora_entrega||"—"}</div>
+         ${p.hora_recepcion&&typeof EnvioPedido!=="undefined"&&EnvioPedido.horaTexto(p.hora_recepcion)?`<div class="lin"><span class="k">Recibe desde:</span><b>${EnvioPedido.horaTexto(p.hora_recepcion)}</b> (hay personal para recibir)</div>`:`<div class="lin"><span class="k">Horario:</span>${sede.hora_entrega||"—"}</div>`}
          <div class="lin"><span class="k">Encargado:</span>${p.responsable||"—"}</div>
        </div>
        <div>
@@ -2713,6 +2717,7 @@ async function abrirPedido(id){
        ${p.factura_cufe?`<span class="badge st-sellada">Amarrado a ${numFacturaDe(p)||"factura"}</span><button title="Abre el PDF (o la foto) de la factura amarrada" onclick="verFacturaDePedido('${escAg(p.factura_cufe)}')">📄 Ver factura</button>`:""}
        ${p.factura_cufe&&!p.pedido_erp&&p.estado!=="facturado"&&p.estado!=="anulado"&&perfil&&perfil.rol==="admin"?`<button class="s" style="background:#1e3a8a;border-color:#1e3a8a;color:#fff" title="Pide una orden de ingreso al ERP solo para este pedido" onclick="ingresarSoloPedido(${p.id})">🤖 Ingresar solo este</button>`:""}
        ${(p.factura_cufe&&typeof Desamarrar!=="undefined"&&Desamarrar.puede(perfil))?`<button class="d" title="Suelta la factura de este pedido sin borrar nada: la factura queda libre en el banco" onclick="desamarrarPedido(${p.id})">⛓ Desamarrar factura</button>`:""}
+       ${p.hora_recepcion&&typeof EnvioPedido!=="undefined"?`<span class="mut">⏰ Recibe desde ${EnvioPedido.horaTexto(p.hora_recepcion)}</span>`:""}
        ${p.observacion_pedido?`<span class="mut">Obs: ${p.observacion_pedido}</span>`:""}
      </div>
      <div class="row" style="margin-top:10px;gap:8px">
@@ -4347,6 +4352,9 @@ async function guardarNov(){
       <div><label class="mut">Responsable</label><input id="np_resp" placeholder="quién pide"></div>
       <div><label class="mut">Fecha</label><input type="date" id="np_fecha"></div>
       <div><label class="mut">Fecha de entrega</label><input type="date" id="np_entrega"></div>
+      <div class="np-ancho"><label class="mut"><b style="color:#0f172a">⏰ ¿Desde qué hora hay alguien en la sede para RECIBIR la mercancía?</b> <b style="color:#b91c1c">*</b></label>
+        <select id="np_hora" style="max-width:260px"><option value="">— Elige la hora —</option></select>
+        <div class="mut" style="margin:2px 0 10px">La hora real en que llega la <b>primera persona que puede recibir y revisar</b> el pedido (no la hora de abrir al público). El proveedor la verá en el pedido.</div></div>
       <div class="np-ancho"><label class="mut">Observación</label><input id="np_obs" placeholder="opcional (ej: entregar antes de las 10 a. m.)"></div>
     </div>
   </div>
