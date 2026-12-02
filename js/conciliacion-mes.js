@@ -117,6 +117,9 @@
         lado: 'ERP', i, causacion: d.causacion || '', serie: d.serie || '', numero: d.numero || '', fecha: String(d.fecha || '').slice(0, 10),
         suDoc, claves: C.clavesDocumento(suDoc), tieneNumero: C.tieneNumero(suDoc), contacto: d.contacto || '', almacen: d.almacen || '',
         base: num(d.base), impuestos: num(d.impuestos), neto: num(d.neto), tipo: d.tipo || (num(d.neto) < 0 ? 'nota_credito' : 'factura'),
+        // (02/12/2026) BRUTO = base + impuestos: el TOTAL de la DIAN es ANTES de retenciones; el NETO del ERP ya las descuenta (ej. 2,5 % de
+        // retencion en la fuente: DIAN 5.460.000 / ERP neto 5.323.500). Se compara la DIAN contra el neto O contra el bruto.
+        bruto: num(d.base) ? redondo(num(d.base) + num(d.impuestos)) : null,
       };
     });
   }
@@ -138,6 +141,13 @@
     const valorIgual = (a, b) => Math.abs(Math.abs(a) - Math.abs(b)) <= tolDe(a, b);
     const excluido = (d) => (o.excluidos || []).find((e) => (e.nit && B.soloDigitos(e.nit) === d.nit) || (e.nombre && C.compararProveedor(d.nit, d.emisor, e.nombre) === 'igual'));
     const provOk = (d, e) => !!C.compararProveedor(d.nit, d.emisor, e.contacto, o.aliasSet);
+    // valor DIAN (o de la web) vs ERP: igual al NETO o al BRUTO (base + impuestos, antes de retenciones)
+    const valorErp = (tot, e) => valorIgual(tot, e.neto) || (e.bruto != null && valorIgual(tot, e.bruto));
+    const difErp = (tot, e) => { const a = redondo(Math.abs(tot) - Math.abs(e.neto)); if (e.bruto == null) return a; const b = redondo(Math.abs(tot) - Math.abs(e.bruto)); return Math.abs(b) < Math.abs(a) ? b : a; };
+    const notaRetencion = (tot, e) => (!valorIgual(tot, e.neto) && e.bruto != null && valorIgual(tot, e.bruto)
+      ? 'El total DIAN es igual a base + impuestos del ERP; el neto del ERP descuenta $' + Math.round(Math.abs(e.bruto) - Math.abs(e.neto)) + ' de retenciones' : '');
+    // ¿el Su Doc trae OTRO numero de factura (3 o mas digitos seguidos)? «7247» si; «FACTURA NOV 24» o «FACT 11 NOVIEMBRE» no (no trae numero)
+    const pareceNumero = (txt) => /\d{3,}/.test(String(txt || ''));
     // ¿proveedor de compras? (lista de proveedores del banco, o con algun documento en el ERP, de cualquier fecha)
     // el NIT puede venir con digito de verificacion ("900123456-7"): se guarda con y sin el
     const comprasNits = Array.isArray(o.comprasNits) ? new Set(o.comprasNits.flatMap((n) => [B.soloDigitos(n), B.soloDigitos(String(n || '').split('-')[0])]).filter(Boolean)) : null;
@@ -174,7 +184,7 @@
       const dPer = dE.filter((d) => mesDe(d.fecha) === periodo), dCtx = dE.filter((d) => contexto && mesDe(d.fecha) === contexto);
       const salida = [];
       const fila = (estado, d, e, extra) => { const f = Object.assign({ estado, empresa: nitEmp, empresaNombre: nombreEmp, periodo, tipo: (d && d.tipo) || (e && e.tipo) || '', dian: d || null, erp: e || null,
-        diferencia: d && e ? redondo(Math.abs(d.total) - Math.abs(e.neto)) : null }, extra || {}); salida.push(f); return f; };
+        diferencia: d && e ? difErp(d.total, e) : null }, extra || {}); salida.push(f); return f; };
       const asignado = new Map();   // dian -> fila
 
       // ---- 1) por NUMERO (llave fuerte) + valor
@@ -183,11 +193,11 @@
         for (const k of C.clavesDocumento(d.numero).fuerte) for (const e of porClave.get(k) || []) if (!usado.has(e.i) && !vistosC.has(e.i)) { vistosC.add(e.i); cands.push(e); }
         if (!cands.length) return null;
         const signoOk = (e) => (d.tipo === 'nota_credito' ? e.neto <= 0 : e.neto >= 0);
-        const rank = (e) => (signoOk(e) ? 0 : 4) + (valorIgual(d.total, e.neto) ? 0 : 2) + (provOk(d, e) ? 0 : 1);
+        const rank = (e) => (signoOk(e) ? 0 : 4) + (valorErp(d.total, e) ? 0 : 2) + (provOk(d, e) ? 0 : 1);
         cands.sort((a, b) => rank(a) - rank(b) || Math.abs(Math.abs(a.neto) - Math.abs(d.total)) - Math.abs(Math.abs(b.neto) - Math.abs(d.total)));
         const e = cands[0];
         // con el numero igual pero proveedor distinto y valor distinto no se une (es otra factura con el mismo numero)
-        if (!provOk(d, e) && !valorIgual(d.total, e.neto)) return null;
+        if (!provOk(d, e) && !valorErp(d.total, e)) return null;
         return e;
       };
       for (const grupo of [dPer, dCtx]) for (const d of grupo) {
@@ -198,16 +208,16 @@
         let estado;
         if (esCtx) estado = e.fecha >= iniPer ? 'MES_ANTERIOR' : '_CTX';
         else if (Math.abs(d.total) < 1 || Math.abs(e.neto) < 1) estado = 'SIN_VALOR';
-        else if (!valorIgual(d.total, e.neto)) estado = 'DIFERENCIA_VALOR';
+        else if (!valorErp(d.total, e)) estado = 'DIFERENCIA_VALOR';
         else estado = e.fecha > finPer ? 'MES_SIGUIENTE' : 'CONCILIADA';
-        asignado.set(d, fila(estado, d, e, { como: 'número' }));
+        asignado.set(d, fila(estado, d, e, { como: 'número', aviso: notaRetencion(d.total, e) }));
       }
 
       // ---- 2) NUMERO ERRADO: mismo proveedor + mismo valor (o mismo numero sin prefijo + mismo valor), un unico candidato
       for (const grupo of [dPer, dCtx]) for (const d of grupo) {
         if (asignado.has(d) || d.rechazada || Math.abs(d.total) < 1) continue;
         const debil = [...C.clavesDocumento(d.numero).debil][0] || '';
-        const cands = erp.filter((e) => !usado.has(e.i) && valorIgual(d.total, e.neto) && (d.tipo === 'nota_credito' ? e.neto < 0 : e.neto > 0)
+        const cands = erp.filter((e) => !usado.has(e.i) && valorErp(d.total, e) && (d.tipo === 'nota_credito' ? e.neto < 0 : e.neto > 0)
           && (provOk(d, e) || (debil && e.claves.debil.has(debil))));
         if (!cands.length) continue;
         // si hay varios del mismo proveedor y valor, se prefiere el de fecha mas cercana; si dos quedan igual de cerca no se elige
@@ -216,8 +226,17 @@
         if (cands.length > 1 && dist(cands[0]) === dist(cands[1]) && !(debil && cands[0].claves.debil.has(debil))) continue;
         const e = cands[0]; usado.add(e.i);
         const esCtx = grupo === dCtx;
-        const estado = esCtx ? (e.fecha >= iniPer ? 'MES_ANTERIOR' : '_CTX') : 'NUMERO_ERRADO';
-        asignado.set(d, fila(estado, d, e, { como: 'proveedor + valor', digitado: e.suDoc, debiaSer: d.numero }));
+        // (02/12/2026) se valida antes de llamarlo error: si el Su Doc NO trae otro numero (ej. «FACTURA NOV 24») y el proveedor, el valor
+        // y la fecha (hasta 5 dias) coinciden, es la MISMA factura -> Conciliada (con un aviso para poner el numero en Hiopos).
+        // Solo es «Numero errado» cuando en el ERP digitaron OTRO numero (ej. 7247 en vez de 7274).
+        const mismaSinNumero = !pareceNumero(e.suDoc) && provOk(d, e) && dist(e) <= 5 * 86400000;
+        const ret = notaRetencion(d.total, e);
+        let estado, extra;
+        if (esCtx) { estado = e.fecha >= iniPer ? 'MES_ANTERIOR' : '_CTX'; extra = { como: 'proveedor + valor', digitado: e.suDoc, debiaSer: d.numero }; }
+        else if (mismaSinNumero) { estado = e.fecha > finPer ? 'MES_SIGUIENTE' : 'CONCILIADA'; extra = { como: 'proveedor + valor + fecha', suDocSinNumero: true,
+          aviso: ['El Su Doc del ERP no trae el número de la factura («' + (e.suDoc || 'vacío') + '»): se validó por proveedor, valor y fecha. Conviene poner ' + d.numero + ' en Hiopos', ret].filter(Boolean).join(' · ') }; }
+        else { estado = 'NUMERO_ERRADO'; extra = { como: 'proveedor + valor', digitado: e.suDoc, debiaSer: d.numero, aviso: ret }; }
+        asignado.set(d, fila(estado, d, e, extra));
       }
 
       // ---- 3) no es de compras, rechazadas y excluidos (no generan faltante)
@@ -268,13 +287,13 @@
         const fuerte = (e) => [...c.claves.fuerte].some((k) => e.claves.fuerte.has(k));
         const debil = [...c.claves.debil][0] || '';
         const libres = erp.filter((e) => !usado.has(e.i) && e.neto > 0);
-        let l = libres.filter((x) => fuerte(x) && (valorIgual(c.total, x.neto) || provC(x)));
-        if (l.length) { l.sort((x, y) => (valorIgual(c.total, y.neto) ? 1 : 0) - (valorIgual(c.total, x.neto) ? 1 : 0)); return [l[0], 'número']; }
+        let l = libres.filter((x) => fuerte(x) && (valorErp(c.total, x) || provC(x)));
+        if (l.length) { l.sort((x, y) => (valorErp(c.total, y) ? 1 : 0) - (valorErp(c.total, x) ? 1 : 0)); return [l[0], 'número']; }
         if (debil) {
-          l = libres.filter((x) => x.claves.debil.has(debil) && valorIgual(c.total, x.neto)); if (l.length === 1) return [l[0], 'número sin prefijo + valor'];
+          l = libres.filter((x) => x.claves.debil.has(debil) && valorErp(c.total, x)); if (l.length === 1) return [l[0], 'número sin prefijo + valor'];
           if (pasada === 2) { l = libres.filter((x) => x.claves.debil.has(debil) && provC(x)); if (l.length === 1) return [l[0], 'número sin prefijo + proveedor']; }
         }
-        l = libres.filter((x) => provC(x) && valorIgual(c.total, x.neto) && dias(c, x) <= 7).sort((x, y) => dias(c, x) - dias(c, y));
+        l = libres.filter((x) => provC(x) && valorErp(c.total, x) && dias(c, x) <= 7).sort((x, y) => dias(c, x) - dias(c, y));
         if (l.length === 1 || (l.length > 1 && dias(c, l[0]) < dias(c, l[1]))) return [l[0], 'proveedor + valor'];
         return null;
       };
@@ -294,10 +313,10 @@
         if (u) {
           const [e, como] = u;
           if (!enPer(c.fecha) && !enPer(e.fecha)) continue;   // de otro mes: no cuenta
-          const dif = redondo(Math.abs(c.total) - Math.abs(e.neto)), numDistinto = !/^número/.test(como) || como === 'número sin prefijo + proveedor';
-          fila('CC_INGRESADA', null, e, { tipo: 'cuenta_cobro', cc: c, como, diferencia: dif, valorDistinto: Math.abs(dif) > tolDe(c.total, e.neto),
+          const dif = difErp(c.total, e), numDistinto = !/^número/.test(como) || como === 'número sin prefijo + proveedor';
+          fila('CC_INGRESADA', null, e, { tipo: 'cuenta_cobro', cc: c, como, diferencia: dif, valorDistinto: !valorErp(c.total, e),
             digitado: numDistinto ? e.suDoc : undefined, debiaSer: numDistinto ? c.numero : undefined,
-            aviso: [Math.abs(dif) > tolDe(c.total, e.neto) ? 'Valor distinto: web ' + Math.round(c.total) + ' / ERP ' + Math.round(e.neto) : '', aviso].filter(Boolean).join(' · ') });
+            aviso: [!valorErp(c.total, e) ? 'Valor distinto: web ' + Math.round(c.total) + ' / ERP ' + Math.round(e.neto) : '', aviso].filter(Boolean).join(' · ') });
         } else if (enPer(c.fecha)) fila('CC_POR_INGRESAR', null, null, { tipo: 'cuenta_cobro', cc: c, aviso });
       }
       const esProvCc = (e) => Array.isArray(o.cuentasCobro) && (contactosCc.has(C.normalizarNombre(e.contacto)) || /^CC\d/.test(B.normAlnum(e.suDoc))
@@ -332,6 +351,8 @@
         const otraSerie = erpTodos.filter((e) => e.fecha >= iniPer && e.fecha <= finPer && empresaPorAlmacen(e, o.reglasEmpresa) === nitEmp && empresaErp(e, o.reglasEmpresa) !== nitEmp);
         if (otraSerie.length) advertencias.push({ empresa: nombreEmp, tipo: 'SERIE_OTRA_EMPRESA', n: otraSerie.length, texto: otraSerie.length + ' documento(s) del ERP en un almacén de ' + nombreEmp + ' pero con la serie de otra empresa (no se cruzaron aquí): revisa si se ingresaron con la serie equivocada.', detalle: otraSerie.map((e) => e.causacion + ' · ' + e.almacen + ' · ' + e.suDoc + ' · ' + e.contacto + ' · $' + e.neto) });
       }
+      const sinNum = salida.filter((f) => f.suDocSinNumero && f.estado !== '_CTX');
+      if (sinNum.length) advertencias.push({ empresa: nombreEmp, tipo: 'SU_DOC_SIN_NUMERO', n: sinNum.length, texto: sinNum.length + ' factura(s) conciliadas por proveedor, valor y fecha porque el Su Doc del ERP no trae el número de la factura: conviene corregirlo en Hiopos.', detalle: sinNum.map((f) => f.erp.causacion + ' · Su Doc «' + f.erp.suDoc + '» → ' + f.dian.numero + ' · ' + f.dian.emisor) });
       const rech = dPer.filter((d) => d.rechazada).length;
       if (rech) advertencias.push({ empresa: nombreEmp, tipo: 'RECHAZADAS', n: rech, texto: rech + ' factura(s) rechazadas por la DIAN: no son soporte válido.' });
       const cred = dPer.filter((d) => /cr[eé]dito/i.test(d.formaPago)).length;
