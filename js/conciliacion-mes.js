@@ -26,14 +26,23 @@
     { id: 'ANULADA_NC', nombre: 'Anuladas con NC', color: '#475569', ayuda: 'Factura que el proveedor anuló con una nota crédito del mismo valor. No es compra.' },
     { id: 'FALTANTE', nombre: 'Faltantes en el ERP', color: '#b91c1c', ayuda: 'Factura en la DIAN que no aparece en el ERP. Hay que registrarla (o clasificarla si no es compra).' },
     { id: 'NC_SIN_ENLAZAR', nombre: 'NC sin enlazar', color: '#be123c', ayuda: 'Nota crédito de la DIAN sin documento en el ERP ni factura anulada asociada.' },
-    { id: 'ERP_SIN_DIAN', nombre: 'ERP sin DIAN', color: '#9333ea', ayuda: 'Documento del ERP del mes que no tiene factura en la DIAN: número mal digitado, cuenta de cobro, factura de otro mes o no electrónica.' },
+    { id: 'ERP_SIN_DIAN', nombre: 'ERP sin DIAN', color: '#9333ea', ayuda: 'Documento del ERP del mes que no tiene factura en la DIAN ni cuenta de cobro en la web: número mal digitado, factura de otro mes o no electrónica.' },
+    // (02/12/2026) cuentas de cobro: se validan contra las que la sede subio a la web (facturas tipo cuenta_cobro), por numero + valor
+    { id: 'CC_INGRESADA', nombre: 'Cuentas de cobro ingresadas', color: '#0369a1', ayuda: 'Cuenta de cobro subida en la web que ya está en el ERP (mismo número y valor).' },
+    { id: 'CC_POR_INGRESAR', nombre: 'Cuentas de cobro por ingresar', color: '#be185d', ayuda: 'Cuenta de cobro subida en la web que todavía no está en el ERP.' },
+    { id: 'CC_SIN_WEB', nombre: 'Cuenta de cobro sin soporte web', color: '#a21caf', ayuda: 'Documento del ERP de un proveedor de cuentas de cobro que no tiene la cuenta subida en la web (falta la foto/soporte).' },
     { id: 'MES_ANTERIOR', nombre: 'Facturada mes anterior', color: '#64748b', ayuda: 'Registro del ERP de este mes cuya factura es del mes pasado (está en el reporte DIAN del mes anterior).' },
     { id: 'RECHAZADA', nombre: 'Rechazadas DIAN', color: '#991b1b', ayuda: 'La DIAN la marcó rechazada: no es soporte válido. Pedir al proveedor la reexpedición.' },
     { id: 'EXCLUIDO', nombre: 'Excluidos / no compras', color: '#6b7280', ayuda: 'Proveedores apartados del cruce (servicios, arriendos, etc.).' },
+    // (02/12/2026) solo cuentan los proveedores que se manejan en el banco para ingresar al ERP (insumos, empaque, aseo, menaje):
+    // los de la lista de proveedores de pedidos, o los que tienen algun documento en el ERP. Lo demas (servicios, arriendos...) se aparta aqui.
+    { id: 'NO_COMPRAS', nombre: 'No es de compras (servicios)', color: '#9ca3af', ayuda: 'Proveedor que no está en la lista de proveedores del banco (pedidos) ni tiene documentos en el ERP: servicios, arriendos, software, etc. No cuenta como faltante.' },
   ];
   const NOMBRE = Object.fromEntries(ESTADOS.map((e) => [e.id, e.nombre]));
   // los que necesitan trabajo (mesa «Por conciliar»)
-  const POR_CONCILIAR = ['FALTANTE', 'NC_SIN_ENLAZAR', 'ERP_SIN_DIAN'];
+  const POR_CONCILIAR = ['FALTANTE', 'NC_SIN_ENLAZAR', 'ERP_SIN_DIAN', 'CC_POR_INGRESAR', 'CC_SIN_WEB'];
+  // sin tildes, mayusculas y espacios simples (para comparar almacenes del ERP con la tabla sede_almacen)
+  const normTexto = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 
   const norm = (h) => String(h == null ? '' : h).normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
   const mesDe = (iso) => (iso ? String(iso).slice(0, 7) : '');
@@ -87,6 +96,12 @@
   // ---------------------------------------------------------------- empresa de cada documento del ERP
   // El reporte de Hiopos no trae el NIT de nuestra empresa: se deduce por la SERIE (FCRC=Rocoto, FCAR=Arrebatao) o el ALMACEN.
   // reglas: [{ nit, series:[...], almacenes:[...] }]. Primero manda la serie; si no, el almacen (contiene el texto).
+  // (02/12/2026) empresa segun SOLO el almacen (para avisar cuando la serie dice otra empresa: ej. FCAR en ROCOTO LAURELES)
+  function empresaPorAlmacen(d, reglas) {
+    const alm = norm(d.almacen).toUpperCase();
+    for (const r of reglas || []) if ((r.almacenes || []).some((a) => alm === String(a).toUpperCase() || alm.includes(String(a).toUpperCase()))) return r.nit;
+    return '';
+  }
   function empresaErp(d, reglas) {
     const serie = B.normAlnum(d.serie), alm = norm(d.almacen).toUpperCase();
     for (const r of reglas || []) if ((r.series || []).some((s) => B.normAlnum(s) === serie)) return r.nit;
@@ -109,7 +124,11 @@
   // ---------------------------------------------------------------- el cruce
   // entrada = { dian:[docs de leerDian], erp:[filas erp_documento], opciones }
   // opciones = { tolerancia (pesos, def 1000), tolPct (def 0.005), diasMesSiguiente (def 10), reglasEmpresa, empresas:{nit:nombre},
-  //              excluidos:[{nit,nombre,motivo}], marcas:{ 'ERP:causacion' -> 'MES_ANTERIOR' } (marcas manuales del usuario) }
+  //              excluidos:[{nit,nombre,motivo}], marcas:{ 'ERP:causacion' -> 'MES_ANTERIOR' } (marcas manuales del usuario),
+  //              (02/12/2026) comprasNits:[nit...]  proveedores que se manejan en el banco (lista de proveedores de pedidos). Si viene, la
+  //                           factura DIAN de un proveedor que no esta en la lista y no tiene NINGUN documento en el ERP queda NO_COMPRAS.
+  //              cuentasCobro:[{numero, emisor, nit, total, fecha, sedeId, empresa(nit receptor)}]  cuentas de cobro subidas en la web
+  //              sedes:{ id: {nombre, direccion} }, almacenSede:{ 'ALMACEN SIN TILDES': id }, sedePorCufe:{ cufe(minusculas): id } }
   function conciliar(entrada) {
     const o = Object.assign({ tolerancia: 1000, tolPct: 0.005, diasMesSiguiente: 10 }, (entrada && entrada.opciones) || {});
     const dianTodos = ((entrada && entrada.dian) || []).filter((d) => d.tipo === 'factura' || d.tipo === 'nota_credito');
@@ -119,6 +138,15 @@
     const valorIgual = (a, b) => Math.abs(Math.abs(a) - Math.abs(b)) <= tolDe(a, b);
     const excluido = (d) => (o.excluidos || []).find((e) => (e.nit && B.soloDigitos(e.nit) === d.nit) || (e.nombre && C.compararProveedor(d.nit, d.emisor, e.nombre) === 'igual'));
     const provOk = (d, e) => !!C.compararProveedor(d.nit, d.emisor, e.contacto, o.aliasSet);
+    // ¿proveedor de compras? (lista de proveedores del banco, o con algun documento en el ERP, de cualquier fecha)
+    // el NIT puede venir con digito de verificacion ("900123456-7"): se guarda con y sin el
+    const comprasNits = Array.isArray(o.comprasNits) ? new Set(o.comprasNits.flatMap((n) => [B.soloDigitos(n), B.soloDigitos(String(n || '').split('-')[0])]).filter(Boolean)) : null;
+    const cacheCompras = new Map();
+    const esDeCompras = (d) => {
+      if (!comprasNits || comprasNits.has(d.nit)) return true;
+      if (!cacheCompras.has(d.nit)) cacheCompras.set(d.nit, erpTodos.some((e) => provOk(d, e)));
+      return cacheCompras.get(d.nit);
+    };
 
     // repetidos dentro del Excel (mismo CUFE o mismo NIT + numero)
     const vistos = new Set(), dian = [];
@@ -192,7 +220,12 @@
         asignado.set(d, fila(estado, d, e, { como: 'proveedor + valor', digitado: e.suDoc, debiaSer: d.numero }));
       }
 
-      // ---- 3) rechazadas y excluidos (no generan faltante)
+      // ---- 3) no es de compras, rechazadas y excluidos (no generan faltante)
+      for (const d of dE) {
+        if (asignado.has(d) || esDeCompras(d)) continue;
+        if (mesDe(d.fecha) === periodo) asignado.set(d, fila('NO_COMPRAS', d, null));
+        else asignado.set(d, { estado: '_CTX' });   // NC de otro mes de un proveedor de servicios: no se usa para anular
+      }
       for (const d of dPer) {
         if (asignado.has(d)) continue;
         if (d.rechazada) { asignado.set(d, fila('RECHAZADA', d, null)); continue; }
@@ -218,11 +251,76 @@
         else fila('FALTANTE', d, null);
       }
 
+      // ---- 5b) CUENTAS DE COBRO subidas en la web vs ERP (lo que quedo del ERP, sin facturas DIAN). Se une por:
+      //   numero (llave fuerte) con valor igual o mismo proveedor; numero sin prefijo con valor igual; o mismo proveedor + valor (unico).
+      //   El nombre del ERP puede ser otro (ej. la web dice el negocio y el ERP la persona), por eso el numero + valor manda.
+      const enVentana = (x) => x && x >= iniVentana && x <= finVentana, enPer = (x) => x && x >= iniPer && x <= finPer;
+      const cuentas = (o.cuentasCobro || []).filter((c) => (!nitEmp || !c.empresa || c.empresa === nitEmp) && enVentana(c.fecha))
+        .map((c) => Object.assign({}, c, { total: num(c.total), nit: B.soloDigitos(c.nit), claves: C.clavesDocumento(c.numero) }))
+        .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || String(a.numero).localeCompare(String(b.numero)));
+      const contactosCc = new Set();   // contactos del ERP que son de proveedores de cuentas de cobro
+      const vistasCc = new Map();      // duplicadas en la web: mismo proveedor + numero sin prefijo + valor
+      const aliasCc = new Map();       // proveedor de la web -> contactos del ERP con que se unio (la web puede decir el negocio y el ERP la persona)
+      const provKey = (c) => c.nit || C.normalizarNombre(c.emisor);
+      const dias = (c, x) => Math.abs(new Date(x.fecha) - new Date(c.fecha || x.fecha)) / 86400000;
+      const unir = (c, pasada) => {
+        const provC = (e) => !!C.compararProveedor(c.nit, c.emisor, e.contacto, o.aliasSet) || (pasada === 2 && (aliasCc.get(provKey(c)) || new Set()).has(C.normalizarNombre(e.contacto)));
+        const fuerte = (e) => [...c.claves.fuerte].some((k) => e.claves.fuerte.has(k));
+        const debil = [...c.claves.debil][0] || '';
+        const libres = erp.filter((e) => !usado.has(e.i) && e.neto > 0);
+        let l = libres.filter((x) => fuerte(x) && (valorIgual(c.total, x.neto) || provC(x)));
+        if (l.length) { l.sort((x, y) => (valorIgual(c.total, y.neto) ? 1 : 0) - (valorIgual(c.total, x.neto) ? 1 : 0)); return [l[0], 'número']; }
+        if (debil) {
+          l = libres.filter((x) => x.claves.debil.has(debil) && valorIgual(c.total, x.neto)); if (l.length === 1) return [l[0], 'número sin prefijo + valor'];
+          if (pasada === 2) { l = libres.filter((x) => x.claves.debil.has(debil) && provC(x)); if (l.length === 1) return [l[0], 'número sin prefijo + proveedor']; }
+        }
+        l = libres.filter((x) => provC(x) && valorIgual(c.total, x.neto) && dias(c, x) <= 7).sort((x, y) => dias(c, x) - dias(c, y));
+        if (l.length === 1 || (l.length > 1 && dias(c, l[0]) < dias(c, l[1]))) return [l[0], 'proveedor + valor'];
+        return null;
+      };
+      const unidas = new Map();   // cuenta -> [erp, como]
+      for (const pasada of [1, 2]) for (const c of cuentas) {
+        if (unidas.has(c)) continue;
+        const u = unir(c, pasada); if (!u) continue;
+        unidas.set(c, u); usado.add(u[0].i); contactosCc.add(C.normalizarNombre(u[0].contacto));
+        if (!aliasCc.has(provKey(c))) aliasCc.set(provKey(c), new Set()); aliasCc.get(provKey(c)).add(C.normalizarNombre(u[0].contacto));
+      }
+      for (const c of cuentas) {
+        const debil = [...c.claves.debil][0] || '';
+        const dupK = provKey(c) + '|' + debil + '|' + Math.round(c.total);
+        const dupDe = debil ? vistasCc.get(dupK) : null; if (debil && !dupDe) vistasCc.set(dupK, c);
+        const aviso = dupDe ? 'Posible cuenta repetida en la web: igual a la N° ' + dupDe.numero + ' del ' + dupDe.fecha : '';
+        const u = unidas.get(c);
+        if (u) {
+          const [e, como] = u;
+          if (!enPer(c.fecha) && !enPer(e.fecha)) continue;   // de otro mes: no cuenta
+          const dif = redondo(Math.abs(c.total) - Math.abs(e.neto)), numDistinto = !/^número/.test(como) || como === 'número sin prefijo + proveedor';
+          fila('CC_INGRESADA', null, e, { tipo: 'cuenta_cobro', cc: c, como, diferencia: dif, valorDistinto: Math.abs(dif) > tolDe(c.total, e.neto),
+            digitado: numDistinto ? e.suDoc : undefined, debiaSer: numDistinto ? c.numero : undefined,
+            aviso: [Math.abs(dif) > tolDe(c.total, e.neto) ? 'Valor distinto: web ' + Math.round(c.total) + ' / ERP ' + Math.round(e.neto) : '', aviso].filter(Boolean).join(' · ') });
+        } else if (enPer(c.fecha)) fila('CC_POR_INGRESAR', null, null, { tipo: 'cuenta_cobro', cc: c, aviso });
+      }
+      const esProvCc = (e) => Array.isArray(o.cuentasCobro) && (contactosCc.has(C.normalizarNombre(e.contacto)) || /^CC\d/.test(B.normAlnum(e.suDoc))
+        || cuentas.some((c) => C.compararProveedor(c.nit, c.emisor, e.contacto, o.aliasSet)));
+
       // ---- 6) lo que quedo del ERP del periodo (lo del contexto o del mes siguiente que no se unio, no cuenta)
       for (const e of erp) {
         if (usado.has(e.i) || e.fecha < iniPer || e.fecha > finPer) continue;
         const marca = o.marcas && o.marcas['ERP:' + e.causacion];
+        if (!marca && esProvCc(e)) { fila('CC_SIN_WEB', null, e, { tipo: 'cuenta_cobro', aviso: 'Proveedor de cuentas de cobro: no encontré la cuenta N° «' + (e.suDoc || 'vacío') + '» subida en la web' }); continue; }
         fila(marca === 'MES_ANTERIOR' ? 'MES_ANTERIOR' : 'ERP_SIN_DIAN', null, e, marca ? { marcaManual: true } : { aviso: e.tieneNumero ? '' : 'Su Doc sin número de factura («' + (e.suDoc || 'vacío') + '»)' });
+      }
+
+      // ---- sede de cada fila: almacen del ERP -> sede; si no hay ERP, la sede asignada en el banco (por CUFE) o la de la cuenta de cobro
+      for (const f of salida) {
+        let id = null;
+        if (f.erp && o.almacenSede) id = o.almacenSede[normTexto(f.erp.almacen)];
+        if (id == null && f.dian && o.sedePorCufe) id = o.sedePorCufe[String(f.dian.cufe || '').toLowerCase()];
+        if (id == null && f.cc && f.cc.sedeId != null) id = f.cc.sedeId;
+        const s = id != null && o.sedes ? o.sedes[id] : null;
+        f.sedeId = id == null ? null : id;
+        f.sede = s ? s.nombre : (f.erp && f.erp.almacen) || '';
+        f.sedeDireccion = s ? s.direccion || '' : '';
       }
 
       // ---- advertencias de esta empresa
@@ -230,6 +328,10 @@
       for (const e of erp) { if (!e.tieneNumero || e.fecha < iniPer || e.fecha > finVentana) continue; const k = [...e.claves.fuerte][0] + '|' + C.normalizarNombre(e.contacto); if (!dup.has(k)) dup.set(k, []); dup.get(k).push(e); }
       const duplicados = [...dup.values()].filter((l) => l.length > 1);
       if (duplicados.length) advertencias.push({ empresa: nombreEmp, tipo: 'DUPLICADOS_ERP', n: duplicados.length, texto: duplicados.length + ' factura(s) registradas DOS veces en el ERP (mismo Su Doc y proveedor): riesgo de doble pago.', detalle: duplicados.map((l) => l.map((e) => e.causacion + ' · ' + e.suDoc + ' · ' + e.contacto + ' · $' + e.neto).join('  /  ')) });
+      if (o.reglasEmpresa && nitEmp) {
+        const otraSerie = erpTodos.filter((e) => e.fecha >= iniPer && e.fecha <= finPer && empresaPorAlmacen(e, o.reglasEmpresa) === nitEmp && empresaErp(e, o.reglasEmpresa) !== nitEmp);
+        if (otraSerie.length) advertencias.push({ empresa: nombreEmp, tipo: 'SERIE_OTRA_EMPRESA', n: otraSerie.length, texto: otraSerie.length + ' documento(s) del ERP en un almacén de ' + nombreEmp + ' pero con la serie de otra empresa (no se cruzaron aquí): revisa si se ingresaron con la serie equivocada.', detalle: otraSerie.map((e) => e.causacion + ' · ' + e.almacen + ' · ' + e.suDoc + ' · ' + e.contacto + ' · $' + e.neto) });
+      }
       const rech = dPer.filter((d) => d.rechazada).length;
       if (rech) advertencias.push({ empresa: nombreEmp, tipo: 'RECHAZADAS', n: rech, texto: rech + ' factura(s) rechazadas por la DIAN: no son soporte válido.' });
       const cred = dPer.filter((d) => /cr[eé]dito/i.test(d.formaPago)).length;
@@ -250,52 +352,66 @@
   function resumir(filas) {
     const r = {};
     for (const e of ESTADOS) r[e.id] = { n: 0, totalDian: 0, totalErp: 0 };
-    for (const f of filas) { const x = r[f.estado]; if (!x) continue; x.n++; x.totalDian += f.dian ? Math.abs(f.dian.total) : 0; x.totalErp += f.erp ? Math.abs(f.erp.neto) : 0; }
+    // totalDian = valor del soporte (factura DIAN o, en las cuentas de cobro, el valor subido en la web)
+    for (const f of filas) { const x = r[f.estado]; if (!x) continue; x.n++; x.totalDian += f.dian ? Math.abs(f.dian.total) : f.cc ? Math.abs(f.cc.total) : 0; x.totalErp += f.erp ? Math.abs(f.erp.neto) : 0; }
     for (const k in r) { r[k].totalDian = redondo(r[k].totalDian); r[k].totalErp = redondo(r[k].totalErp); }
-    const nDian = filas.filter((f) => f.dian).length, okDian = filas.filter((f) => f.dian && ['CONCILIADA', 'MES_SIGUIENTE', 'ANULADA_NC', 'EXCLUIDO'].includes(f.estado)).length;
+    // el avance es sobre las facturas DIAN de COMPRAS (las de servicios no cuentan)
+    const deCompras = filas.filter((f) => f.dian && f.estado !== 'NO_COMPRAS');
+    const nDian = deCompras.length, okDian = deCompras.filter((f) => ['CONCILIADA', 'MES_SIGUIENTE', 'ANULADA_NC', 'EXCLUIDO'].includes(f.estado)).length;
     r._avance = nDian ? Math.round((okDian / nDian) * 1000) / 10 : 0;
     r._porConciliar = filas.filter((f) => POR_CONCILIAR.includes(f.estado)).length;
+    // etiqueta de cuentas de cobro: las subidas en la web (ingresadas + por ingresar) y las del ERP sin soporte en la web
+    const ing = r.CC_INGRESADA, por = r.CC_POR_INGRESAR, sin = r.CC_SIN_WEB;
+    r._cuentas = { n: ing.n + por.n, total: redondo(ing.totalDian + por.totalDian), ingresadas: ing.n, totalIngresadas: ing.totalDian,
+      porIngresar: por.n, totalPorIngresar: por.totalDian, sinWeb: sin.n, totalSinWeb: sin.totalErp,
+      conDiferencia: filas.filter((f) => f.estado === 'CC_INGRESADA' && f.valorDistinto).length };
     return r;
   }
 
   // ---------------------------------------------------------------- filtros de la tabla
-  // F = { q, desde, hasta, min, max, almacen, formaPago, conIva ('si'|'no'|''), orden ('total'|'fecha'|'') }
+  // F = { q, desde, hasta, min, max, almacen, sede, formaPago, conIva ('si'|'no'|''), orden ('total'|'fecha'|'') }
   function filtrar(filas, F) {
     F = F || {};
     const q = norm(F.q), min = F.min !== '' && F.min != null ? Number(F.min) : null, max = F.max !== '' && F.max != null ? Number(F.max) : null;
     const l = filas.filter((f) => {
-      const fecha = (f.dian && f.dian.fecha) || (f.erp && f.erp.fecha) || '';
-      const valor = f.dian ? Math.abs(f.dian.total) : f.erp ? Math.abs(f.erp.neto) : 0;
+      const fecha = (f.dian && f.dian.fecha) || (f.cc && f.cc.fecha) || (f.erp && f.erp.fecha) || '';
+      const valor = f.dian ? Math.abs(f.dian.total) : f.cc ? Math.abs(f.cc.total) : f.erp ? Math.abs(f.erp.neto) : 0;
       if (F.desde && fecha < F.desde) return false;
       if (F.hasta && fecha > F.hasta) return false;
       if (min != null && valor < min) return false;
       if (max != null && valor > max) return false;
       if (F.almacen && !(f.erp && norm(f.erp.almacen) === norm(F.almacen))) return false;
+      if (F.sede && norm(f.sede) !== norm(F.sede)) return false;
       if (F.formaPago && !(f.dian && norm(f.dian.formaPago).includes(norm(F.formaPago)))) return false;
       if (F.conIva === 'si' && !(f.dian && f.dian.iva > 0)) return false;
       if (F.conIva === 'no' && !(f.dian && !(f.dian.iva > 0))) return false;
       if (q) {
-        const t = norm([f.dian && f.dian.numero, f.dian && f.dian.emisor, f.dian && f.dian.nit, f.dian && f.dian.cufe, f.erp && f.erp.suDoc, f.erp && f.erp.causacion, f.erp && f.erp.contacto, f.erp && f.erp.almacen].join(' '));
+        const t = norm([f.dian && f.dian.numero, f.dian && f.dian.emisor, f.dian && f.dian.nit, f.dian && f.dian.cufe, f.erp && f.erp.suDoc, f.erp && f.erp.causacion, f.erp && f.erp.contacto, f.erp && f.erp.almacen, f.sede, f.cc && f.cc.numero, f.cc && f.cc.emisor].join(' '));
         if (!q.split(/\s+/).every((p) => t.includes(p))) return false;
       }
       return true;
     });
-    if (F.orden === 'total') l.sort((a, b) => (b.dian ? Math.abs(b.dian.total) : Math.abs((b.erp || {}).neto || 0)) - (a.dian ? Math.abs(a.dian.total) : Math.abs((a.erp || {}).neto || 0)));
-    else if (F.orden === 'fecha') l.sort((a, b) => String((a.dian || a.erp || {}).fecha).localeCompare(String((b.dian || b.erp || {}).fecha)));
+    const val = (f) => (f.dian ? Math.abs(f.dian.total) : f.cc ? Math.abs(f.cc.total) : Math.abs((f.erp || {}).neto || 0));
+    if (F.orden === 'total') l.sort((a, b) => val(b) - val(a));
+    else if (F.orden === 'fecha') l.sort((a, b) => String((a.dian || a.cc || a.erp || {}).fecha).localeCompare(String((b.dian || b.cc || b.erp || {}).fecha)));
     return l;
   }
 
   // ---------------------------------------------------------------- filas para el Excel (una hoja por estado)
-  const COLUMNAS_EXCEL = ['ESTADO', 'EMPRESA', 'TIPO', 'FECHA DIAN', 'NÚMERO DIAN', 'NIT', 'PROVEEDOR DIAN', 'TOTAL DIAN', 'IVA DIAN', 'FORMA DE PAGO', 'ESTADO DIAN',
+  const COLUMNAS_EXCEL = ['ESTADO', 'EMPRESA', 'SEDE', 'DIRECCIÓN SEDE', 'TIPO', 'FECHA DIAN', 'NÚMERO DIAN', 'NIT', 'PROVEEDOR DIAN', 'TOTAL DIAN', 'IVA DIAN', 'FORMA DE PAGO', 'ESTADO DIAN',
+    'CUENTA DE COBRO (WEB)', 'FECHA CUENTA WEB', 'PROVEEDOR CUENTA WEB', 'TOTAL CUENTA WEB',
     'CAUSACIÓN ERP', 'FECHA ERP', 'SU DOC ERP', 'CONTACTO ERP', 'ALMACÉN', 'NETO ERP', 'DIFERENCIA', 'CÓMO SE UNIÓ', 'ENLACE / NOTA', 'CUFE'];
+  const TIPO_TEXTO = { nota_credito: 'Nota crédito', cuenta_cobro: 'Cuenta de cobro' };
   function filaExcel(f) {
-    const d = f.dian || {}, e = f.erp || {};
-    const nota = f.estado === 'NUMERO_ERRADO' ? 'En el ERP digitaron «' + (f.digitado || '') + '»; debía ser «' + (f.debiaSer || '') + '»'
+    const d = f.dian || {}, e = f.erp || {}, c = f.cc || {};
+    const nota = (f.estado === 'NUMERO_ERRADO' || f.digitado !== undefined && f.debiaSer !== undefined) ? 'En el ERP digitaron «' + (f.digitado || '') + '»; debía ser «' + (f.debiaSer || '') + '»' + (f.aviso ? ' · ' + f.aviso : '')
       : f.enlace ? 'Enlazada con ' + f.enlace + ' (' + (f.origenEnlace || '') + ')' : (f.aviso || f.motivo || (f.marcaManual ? 'Marcada a mano como factura del mes anterior' : ''));
-    return [NOMBRE[f.estado] || f.estado, f.empresaNombre || '', f.tipo === 'nota_credito' ? 'Nota crédito' : 'Factura', d.fecha || '', d.numero || '', d.nit || '', d.emisor || '',
-      f.dian ? d.total : null, f.dian ? d.iva : null, d.formaPago || '', d.estado || '', e.causacion || '', e.fecha || '', e.suDoc || '', e.contacto || '', e.almacen || '',
+    return [NOMBRE[f.estado] || f.estado, f.empresaNombre || '', f.sede || '', f.sedeDireccion || '', TIPO_TEXTO[f.tipo] || 'Factura', d.fecha || '', d.numero || '', d.nit || '', d.emisor || '',
+      f.dian ? d.total : null, f.dian ? d.iva : null, d.formaPago || '', d.estado || '',
+      c.numero || '', c.fecha || '', c.emisor || '', f.cc ? c.total : null,
+      e.causacion || '', e.fecha || '', e.suDoc || '', e.contacto || '', e.almacen || '',
       f.erp ? e.neto : null, f.diferencia, f.como || '', nota, d.cufe || ''];
   }
 
-  return { ESTADOS, NOMBRE, POR_CONCILIAR, leerDian, prepararErp, empresaErp, conciliar, resumir, filtrar, COLUMNAS_EXCEL, filaExcel, finDeMes, mesAnterior };
+  return { ESTADOS, NOMBRE, POR_CONCILIAR, normTexto, leerDian, prepararErp, empresaErp, conciliar, resumir, filtrar, COLUMNAS_EXCEL, filaExcel, finDeMes, mesAnterior };
 });
