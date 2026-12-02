@@ -5,7 +5,7 @@
 //  cruzar (js/conciliacion-mes.js: logica pura y probada), ver por pestañas, filtrar y bajar el Excel (una hoja por estado).
 //  Nada se guarda en la base en esta fase: solo se lee. Sin IA. Usa las globales de index.html: SB, $, escAg, money, XLSX, Conciliacion.
 // ============================================================
-const CM = { dian: [], archivos: [], erpCsv: null, erpCsvNombre: '', fuenteErp: 'base', res: null, tab: '', filtro: { q: '', desde: '', hasta: '', min: '', max: '', almacen: '', formaPago: '', conIva: '', orden: 'total' },
+const CM = { dian: [], archivos: [], erpCsv: null, erpCsvNombre: '', fuenteErp: 'base', res: null, tab: '', filtro: { q: '', desde: '', hasta: '', min: '', max: '', almacen: '', sede: '', formaPago: '', conIva: '', orden: 'total' },
   ocupado: false, msg: '', detalle: null, tolerancia: 1000, diasMesSiguiente: 10, erpInfo: null, cargadoErp: 0 };
 
 // Empresa de cada documento del ERP (el reporte de Hiopos no trae nuestro NIT): primero la SERIE, si no el ALMACÉN.
@@ -47,7 +47,7 @@ async function cmCargarErpCsv(ev) {
   try {
     const t = Conciliacion.interpretarTablaErp(await cmLeerArchivo(f));
     if (t.error) { alert(t.error); return; }
-    CM.erpCsv = t.docs.map((d) => ({ causacion: d.causacion, serie: d.serie, numero: d.numero, fecha: d.fecha, su_doc: d.suDoc, contacto: d.contacto, almacen: d.almacen, base: d.base, impuestos: d.impuestos, neto: d.neto, tipo: d.tipo }));
+    CM.erpCsv = t.docs.map((d) => ({ causacion: d.causacion, serie: d.serie, numero: d.numero, fecha: d.fecha, su_doc: d.su_doc, contacto: d.contacto, almacen: d.almacen, base: d.base, impuestos: d.impuestos, neto: d.neto, tipo: d.tipo }));
     CM.erpCsvNombre = f.name; CM.fuenteErp = 'csv'; CM.res = null; cmPintar();
   } catch (e) { alert('No se pudo leer el CSV del ERP: ' + e.message); }
 }
@@ -72,6 +72,50 @@ async function cmTraerErpBase(ini, fin) {
   }
   return out;
 }
+// (02/12/2026) Datos del banco para el cruce (solo LECTURA): sedes (nombre y direccion), almacen del ERP -> sede, la sede asignada a cada
+// factura DIAN (por CUFE), la lista de proveedores de pedidos (= los que se manejan en el banco para ingresar al ERP: insumos, empaque,
+// aseo, menaje) y las cuentas de cobro subidas en la web. Si algo no se puede leer, el cruce sigue sin eso y lo avisa.
+async function cmPaginado(armar) {
+  const out = [];
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await armar().range(desde, desde + 999);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+async function cmDatosBanco(ini, fin) {
+  const opciones = {}, avisos = [];
+  const nitBase = (n) => String(n || '').split('-')[0].replace(/\D/g, '');
+  try {
+    const s = await SB.from('sedes').select('id,nombre,direccion,marca_id');
+    if (s.error) throw s.error;
+    opciones.sedes = {}; (s.data || []).forEach((x) => { opciones.sedes[x.id] = { nombre: x.nombre, direccion: x.direccion || '', marca: x.marca_id }; });
+  } catch (e) { avisos.push('No pude leer las sedes: ' + (e.message || e)); }
+  try {
+    const a = await SB.from('sede_almacen').select('almacen_norm,sede_id');
+    if (a.error) throw a.error;
+    opciones.almacenSede = {}; (a.data || []).forEach((x) => { opciones.almacenSede[ConciliacionMes.normTexto(x.almacen_norm)] = x.sede_id; });
+  } catch (e) { avisos.push('No pude leer los almacenes de cada sede: ' + (e.message || e)); }
+  try {
+    const f = await cmPaginado(() => SB.from('facturas').select('cufe,sede_id').in('tipo', ['factura', 'nota_credito']).not('sede_id', 'is', null).gte('fecha_emision', ini).lte('fecha_emision', fin).order('cufe'));
+    opciones.sedePorCufe = {}; f.forEach((x) => { opciones.sedePorCufe[String(x.cufe).toLowerCase()] = x.sede_id; });
+  } catch (e) { avisos.push('No pude leer la sede asignada a las facturas: ' + (e.message || e)); }
+  try {
+    const p = await cmPaginado(() => SB.from('proveedores').select('nit').order('id'));
+    opciones.comprasNits = p.map((x) => x.nit).filter(Boolean);
+    if (!opciones.comprasNits.length) delete opciones.comprasNits;   // lista vacia = no se aparta nada
+  } catch (e) { avisos.push('No pude leer la lista de proveedores: no se apartaron los de servicios. ' + (e.message || e)); }
+  try {
+    const m = await SB.from('marcas').select('id,nit');
+    const nitMarca = {}; (m.data || []).forEach((x) => { nitMarca[x.id] = nitBase(x.nit); });
+    const c = await cmPaginado(() => SB.from('facturas').select('cufe,documento,folio,emisor,nit_emisor,total,fecha_emision,sede_id,marca_id,estado').eq('tipo', 'cuenta_cobro').neq('estado', 'rechazada').gte('fecha_emision', ini).lte('fecha_emision', fin).order('cufe'));
+    opciones.cuentasCobro = c.map((x) => ({ numero: x.documento || x.folio || '', emisor: x.emisor || '', nit: nitBase(x.nit_emisor), total: Number(x.total) || 0,
+      fecha: String(x.fecha_emision || '').slice(0, 10), sedeId: x.sede_id, empresa: nitMarca[x.marca_id] || '' }));
+  } catch (e) { avisos.push('No pude leer las cuentas de cobro de la web: ' + (e.message || e)); }
+  return { opciones, avisos };
+}
 async function cmCruzar() {
   if (!CM.dian.length) { alert('Primero carga el Excel de la DIAN (Documentos recibidos del mes).'); return; }
   if (CM.ocupado) return; CM.ocupado = true;
@@ -90,8 +134,11 @@ async function cmCruzar() {
     const empresas = {}; CM_REGLAS_EMPRESA.forEach((r) => { empresas[r.nit] = r.nombre; });
     let marcas = {};
     try { marcas = JSON.parse(localStorage.getItem('cm_marcas') || '{}') || {}; } catch (e) { marcas = {}; }
+    cmMsg('Trayendo sedes, proveedores y cuentas de cobro…');
+    const extra = await cmDatosBanco(v[0], v[1]);
     cmMsg('Cruzando…');
-    CM.res = ConciliacionMes.conciliar({ dian: CM.dian, erp, opciones: { tolerancia: Number(CM.tolerancia) || 0, diasMesSiguiente: Number(CM.diasMesSiguiente) || 10, reglasEmpresa: CM_REGLAS_EMPRESA, empresas, excluidos, marcas } });
+    CM.res = ConciliacionMes.conciliar({ dian: CM.dian, erp, opciones: Object.assign({ tolerancia: Number(CM.tolerancia) || 0, diasMesSiguiente: Number(CM.diasMesSiguiente) || 10, reglasEmpresa: CM_REGLAS_EMPRESA, empresas, excluidos, marcas }, extra.opciones) });
+    CM.avisosCarga = extra.avisos;
     const r = CM.res.resumen; CM.tab = (r.NUMERO_ERRADO.n ? 'NUMERO_ERRADO' : r.DIFERENCIA_VALOR.n ? 'DIFERENCIA_VALOR' : '_POR');
     CM.detalle = null; cmMsg('');
   } catch (e) { alert('No se pudo hacer el cruce: ' + (e.message || e)); cmMsg(''); }
@@ -106,7 +153,7 @@ function cmEstadoChip(id, n, color) {
 }
 function cmTab(t) { CM.tab = t; CM.detalle = null; cmPintar(); }
 function cmFiltro(k, v) { CM.filtro[k] = v; cmPintarTabla(); }
-function cmLimpiar() { CM.filtro = { q: '', desde: '', hasta: '', min: '', max: '', almacen: '', formaPago: '', conIva: '', orden: 'total' }; cmPintar(); }
+function cmLimpiar() { CM.filtro = { q: '', desde: '', hasta: '', min: '', max: '', almacen: '', sede: '', formaPago: '', conIva: '', orden: 'total' }; cmPintar(); }
 function cmListaTab() {
   if (!CM.res) return [];
   const base = CM.tab === '_POR' ? CM.res.filas.filter((f) => ConciliacionMes.POR_CONCILIAR.includes(f.estado)) : CM.res.filas.filter((f) => f.estado === CM.tab);
@@ -151,55 +198,72 @@ function cmResumenHtml() {
     <div style="display:flex;border-radius:7px;overflow:hidden;margin:10px 0 4px">${barra}</div>
     <div class="mut" style="display:flex;flex-wrap:wrap;gap:10px">${E.filter((e) => R[e.id].n).map((e) => `<span><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${e.color}"></span> ${escAg(e.nombre)} ${R[e.id].n}</span>`).join('')}</div>
     <div class="row" style="gap:10px;margin-top:10px;flex-wrap:wrap">
-      ${kpi('Avance de la conciliación', R._avance + ' %', 'de los documentos DIAN del mes', '#15803d')}
-      ${kpi('Por conciliar', R._porConciliar, 'faltantes + NC sin enlazar + ERP sin DIAN', '#0f172a')}
+      ${kpi('Avance de la conciliación', R._avance + ' %', 'de las facturas DIAN de compras del mes', '#15803d')}
+      ${kpi('Por conciliar', R._porConciliar, 'faltantes + NC sin enlazar + ERP sin DIAN + cuentas de cobro pendientes', '#0f172a')}
       ${kpi('Faltantes en el ERP', R.FALTANTE.n, cmMoney(R.FALTANTE.totalDian), '#b91c1c')}
       ${kpi('Número errado / dif. valor', R.NUMERO_ERRADO.n + R.DIFERENCIA_VALOR.n, cmMoney(R.DIFERENCIA_VALOR.totalDian - R.DIFERENCIA_VALOR.totalErp) + ' de diferencia', '#c2410c')}
     </div>
+    ${cmCuentasHtml(R)}
+    ${R.NO_COMPRAS.n ? `<div class="mut" style="margin-top:8px">🚫 Se apartaron <b>${R.NO_COMPRAS.n}</b> factura(s) de proveedores que no se manejan en el banco (servicios, arriendos, software…) por ${cmMoney(R.NO_COMPRAS.totalDian)}: no cuentan como faltantes. Están en la pestaña «${escAg(ConciliacionMes.NOMBRE.NO_COMPRAS)}». Si alguno sí es de compras, agrégalo en Admin › Proveedores.</div>` : ''}
+    ${(CM.avisosCarga || []).length ? `<div style="margin-top:8px;color:#b45309">${CM.avisosCarga.map((a) => '⚠️ ' + escAg(a)).join('<br>')}</div>` : ''}
     ${adv ? `<div style="margin-top:10px;padding:8px 10px;background:#fffbeb;border:1px solid #fde68a;border-radius:9px">${adv}</div>` : ''}
     <div class="row" style="gap:6px;margin-top:12px;flex-wrap:wrap">${chips}</div>
     <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button onclick="cmExcel()">⬇ Excel (una hoja por estado)</button><button onclick="cmFaltantesCsv()">⬇ Faltantes + CUFE</button></div>
   </div>`;
+}
+// (02/12/2026) etiqueta de cuentas de cobro: total subidas en la web, cuantas ya estan en el ERP y cuantas faltan
+function cmCuentasHtml(R) {
+  const c = R._cuentas; if (!c || !(c.n || c.sinWeb)) return '';
+  const pill = (txt, color, tab) => `<span onclick="cmTab('${tab}')" style="cursor:pointer;display:inline-block;padding:3px 10px;border-radius:999px;border:1px solid ${color}55;color:${color};font-weight:700;margin:2px 4px 2px 0">${txt}</span>`;
+  return `<div style="margin-top:10px;padding:8px 10px;border:1px solid #bae6fd;background:#f0f9ff;border-radius:9px">
+    <b>🧾 Cuentas de cobro del mes (web vs Hiopos):</b> ${c.n} subidas en la web · ${cmMoney(c.total)}<br>
+    ${pill('✅ ' + c.ingresadas + ' ingresadas · ' + cmMoney(c.totalIngresadas), '#0369a1', 'CC_INGRESADA')}
+    ${pill('⏳ ' + c.porIngresar + ' por ingresar · ' + cmMoney(c.totalPorIngresar), '#be185d', 'CC_POR_INGRESAR')}
+    ${c.sinWeb ? pill('⚠️ ' + c.sinWeb + ' en el ERP sin soporte en la web · ' + cmMoney(c.totalSinWeb), '#a21caf', 'CC_SIN_WEB') : ''}
+    ${c.conDiferencia ? `<span class="mut">· ${c.conDiferencia} ingresada(s) con valor distinto al de la web</span>` : ''}</div>`;
 }
 function cmPintarTabla() {
   const card = $('cmTablaCard'); if (!card || !CM.res) return;
   const F = CM.filtro, lista = cmListaTab();
   const almacenes = [...new Set(CM.res.filas.filter((f) => f.erp && f.erp.almacen).map((f) => f.erp.almacen))].sort();
   const pagos = [...new Set(CM.res.filas.filter((f) => f.dian && f.dian.formaPago).map((f) => f.dian.formaPago))].sort();
-  const ayuda = CM.tab === '_POR' ? 'La mesa del conciliador: facturas DIAN faltantes, documentos del ERP sin DIAN y notas crédito sin enlazar.' : ((ConciliacionMes.ESTADOS.find((e) => e.id === CM.tab) || {}).ayuda || '');
+  const sedesF = [...new Set(CM.res.filas.map((f) => f.sede).filter(Boolean))].sort();
+  const ayuda = CM.tab === '_POR' ? 'La mesa del conciliador: facturas DIAN faltantes, documentos del ERP sin DIAN, notas crédito sin enlazar y cuentas de cobro pendientes (por ingresar o sin soporte en la web).' : ((ConciliacionMes.ESTADOS.find((e) => e.id === CM.tab) || {}).ayuda || '');
   const inp = (k, ph, w, tipo) => `<input ${tipo ? 'type="' + tipo + '"' : ''} placeholder="${ph}" value="${escAg(F[k])}" style="width:${w};margin:0" onchange="cmFiltro('${k}',this.value)">`;
   const sel = (k, ops) => `<select style="width:auto;margin:0" onchange="cmFiltro('${k}',this.value)">${ops.map(([v, t]) => `<option value="${escAg(v)}"${String(F[k]) === String(v) ? ' selected' : ''}>${escAg(t)}</option>`).join('')}</select>`;
-  const sumD = lista.reduce((s, f) => s + (f.dian ? Math.abs(f.dian.total) : 0), 0), sumE = lista.reduce((s, f) => s + (f.erp ? Math.abs(f.erp.neto) : 0), 0);
+  const sumD = lista.reduce((s, f) => s + (f.dian ? Math.abs(f.dian.total) : f.cc ? Math.abs(f.cc.total) : 0), 0), sumE = lista.reduce((s, f) => s + (f.erp ? Math.abs(f.erp.neto) : 0), 0);
   card.innerHTML = `<div class="mut" style="margin-bottom:8px">${escAg(ayuda)}</div>
     <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
       <input type="search" placeholder="🔎 Número, proveedor, NIT, Su Doc, causación, CUFE…" value="${escAg(F.q)}" style="flex:1;min-width:220px;margin:0" oninput="clearTimeout(window.__cmT);window.__cmT=setTimeout(()=>cmFiltro('q',this.value),250)">
       <span class="mut">Fecha</span>${inp('desde', '', '140px', 'date')}${inp('hasta', '', '140px', 'date')}
       <span class="mut">Valor</span>${inp('min', 'mín.', '100px', 'number')}${inp('max', 'máx.', '100px', 'number')}
+      ${sel('sede', [['', 'Todas las sedes']].concat(sedesF.map((a) => [a, a])))}
       ${sel('almacen', [['', 'Todos los almacenes']].concat(almacenes.map((a) => [a, a])))}
       ${sel('formaPago', [['', 'Forma de pago']].concat(pagos.map((a) => [a, a])))}
       ${sel('conIva', [['', 'IVA: todos'], ['si', 'Con IVA'], ['no', 'Sin IVA']])}
       ${sel('orden', [['total', 'Mayor valor primero'], ['fecha', 'Por fecha'], ['', 'Sin ordenar']])}
       <button onclick="cmLimpiar()">limpiar</button></div>
-    <div class="mut" style="margin:8px 0">${lista.length} documento(s) · DIAN ${cmMoney(sumD)} · ERP ${cmMoney(sumE)}</div>
+    <div class="mut" style="margin:8px 0">${lista.length} documento(s) · DIAN / web ${cmMoney(sumD)} · ERP ${cmMoney(sumE)}</div>
     ${cmDetalleHtml()}
-    <div style="overflow-x:auto"><table><thead><tr><th>Estado</th><th>Fecha</th><th>N° DIAN</th><th>Proveedor</th><th class="num">Total DIAN</th><th>ERP (causación · Su Doc)</th><th>Almacén</th><th class="num">Neto ERP</th><th class="num">Diferencia</th><th>Nota</th></tr></thead>
-    <tbody>${lista.slice(0, 400).map((f, i) => cmFila(f, i)).join('') || '<tr><td colspan="10" class="mut">Nada con esos filtros.</td></tr>'}</tbody></table></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Estado</th><th>Sede</th><th>Fecha</th><th>N° DIAN / cuenta</th><th>Proveedor</th><th class="num">Total DIAN / web</th><th>ERP (causación · Su Doc)</th><th>Almacén</th><th class="num">Neto ERP</th><th class="num">Diferencia</th><th>Nota</th></tr></thead>
+    <tbody>${lista.slice(0, 400).map((f, i) => cmFila(f, i)).join('') || '<tr><td colspan="11" class="mut">Nada con esos filtros.</td></tr>'}</tbody></table></div>
     ${lista.length > 400 ? `<div class="mut">… y ${lista.length - 400} más: afina los filtros o baja el Excel.</div>` : ''}`;
   CM._vista = lista;
 }
 function cmNota(f) {
-  if (f.estado === 'NUMERO_ERRADO') return `En el ERP digitaron <b>${escAg(f.digitado || '(vacío)')}</b>; debía ser <b>${escAg(f.debiaSer)}</b>`;
+  if (f.estado === 'NUMERO_ERRADO' || (f.digitado !== undefined && f.debiaSer !== undefined)) return `En el ERP digitaron <b>${escAg(f.digitado || '(vacío)')}</b>; debía ser <b>${escAg(f.debiaSer)}</b>` + (f.aviso ? ' · ' + escAg(f.aviso) : '');
   if (f.enlace) return 'Enlazada con ' + escAg(f.enlace) + ' <span class="mut">(' + escAg(f.origenEnlace || '') + ')</span>';
   if (f.estado === 'MES_SIGUIENTE') return 'Registrada en el ERP el ' + escAg(f.erp.fecha);
   if (f.estado === 'MES_ANTERIOR') return f.marcaManual ? 'Marcada a mano como factura del mes anterior' : 'Factura DIAN del ' + escAg((f.dian || {}).fecha || '');
   return escAg(f.aviso || f.motivo || (f.dian && /cr[eé]dito/i.test(f.dian.formaPago) ? 'A crédito' : ''));
 }
 function cmFila(f, i) {
-  const d = f.dian || {}, e = f.erp || {}, est = ConciliacionMes.ESTADOS.find((x) => x.id === f.estado) || {};
+  const d = f.dian || {}, e = f.erp || {}, c = f.cc || {}, est = ConciliacionMes.ESTADOS.find((x) => x.id === f.estado) || {};
   const dif = f.diferencia ? `<b style="color:${Math.abs(f.diferencia) > 0 ? '#c2410c' : ''}">${cmMoney(f.diferencia)}</b>` : '';
-  return `<tr style="cursor:pointer" onclick="cmVer(${i})"><td style="white-space:nowrap"><span class="badge" style="color:${est.color};border-color:${est.color}55">${escAg(est.nombre || f.estado)}</span>${f.tipo === 'nota_credito' ? ' <span class="badge">NC</span>' : ''}</td>
-    <td style="white-space:nowrap">${escAg(d.fecha || e.fecha || '')}</td><td style="white-space:nowrap"><b>${escAg(d.numero || '')}</b></td><td>${escAg(d.emisor || e.contacto || '')}${d.nit ? `<div class="mut">NIT ${escAg(d.nit)}</div>` : ''}</td>
-    <td class="num" style="white-space:nowrap">${f.dian ? cmMoney(d.total) : ''}</td><td>${f.erp ? `<b>${escAg(e.causacion)}</b> · ${escAg(e.suDoc || '—')}${f.dian ? '' : `<div class="mut">${escAg(e.contacto)}</div>`}` : '<span class="mut">—</span>'}</td>
+  return `<tr style="cursor:pointer" onclick="cmVer(${i})"><td style="white-space:nowrap"><span class="badge" style="color:${est.color};border-color:${est.color}55">${escAg(est.nombre || f.estado)}</span>${f.tipo === 'nota_credito' ? ' <span class="badge">NC</span>' : f.tipo === 'cuenta_cobro' ? ' <span class="badge">CC</span>' : ''}</td>
+    <td title="${escAg(f.sedeDireccion || '')}">${escAg(f.sede || '')}</td>
+    <td style="white-space:nowrap">${escAg(d.fecha || c.fecha || e.fecha || '')}</td><td style="white-space:nowrap"><b>${escAg(d.numero || c.numero || '')}</b></td><td>${escAg(d.emisor || c.emisor || e.contacto || '')}${d.nit ? `<div class="mut">NIT ${escAg(d.nit)}</div>` : ''}${f.cc && f.erp && f.erp.contacto && f.erp.contacto !== c.emisor ? `<div class="mut">ERP: ${escAg(f.erp.contacto)}</div>` : ''}</td>
+    <td class="num" style="white-space:nowrap">${f.dian ? cmMoney(d.total) : f.cc ? cmMoney(c.total) : ''}</td><td>${f.erp ? `<b>${escAg(e.causacion)}</b> · ${escAg(e.suDoc || '—')}${f.dian || f.cc ? '' : `<div class="mut">${escAg(e.contacto)}</div>`}` : '<span class="mut">—</span>'}</td>
     <td class="mut">${escAg(e.almacen || '')}</td><td class="num" style="white-space:nowrap">${f.erp ? cmMoney(e.neto) : ''}</td><td class="num" style="white-space:nowrap">${dif}</td><td>${cmNota(f)}</td></tr>`;
 }
 function cmVer(i) { CM.detalle = (CM._vista || [])[i] || null; cmPintarTabla(); const el = $('cmDetalle'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
@@ -212,18 +276,19 @@ function cmDetalleHtml() {
   return `<div id="cmDetalle" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px;background:#f8fafc">
     <div class="row" style="align-items:center"><b style="flex:1">${escAg(ConciliacionMes.NOMBRE[f.estado] || f.estado)}${f.como ? ' · unida por ' + escAg(f.como) : ''}</b><button onclick="cmCerrarDetalle()">✕</button></div>
     <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:6px">
-      ${lado('DIAN', d, d ? [['Número', d.numero], ['Tipo', d.tipoTexto], ['Proveedor', d.emisor], ['NIT', d.nit], ['Fecha emisión', d.fecha], ['Fecha recepción', d.fechaRecepcion], ['Total', cmMoney(d.total)], ['IVA', cmMoney(d.iva)], ['Forma de pago', d.formaPago], ['Estado', d.estado], ['Empresa', d.receptor], ['CUFE', d.cufe]] : [])}
+      ${f.cc && !d ? '' : lado('DIAN', d, d ? [['Número', d.numero], ['Tipo', d.tipoTexto], ['Proveedor', d.emisor], ['NIT', d.nit], ['Fecha emisión', d.fecha], ['Fecha recepción', d.fechaRecepcion], ['Total', cmMoney(d.total)], ['IVA', cmMoney(d.iva)], ['Forma de pago', d.formaPago], ['Estado', d.estado], ['Empresa', d.receptor], ['CUFE', d.cufe]] : [])}
+      ${f.cc ? lado('Cuenta de cobro (web)', f.cc, [['Número', f.cc.numero], ['Proveedor', f.cc.emisor], ['Fecha', f.cc.fecha], ['Total', cmMoney(f.cc.total)]]) : ''}
       ${lado('ERP (Hiopos)', e, e ? [['Causación', e.causacion], ['Su Doc', e.suDoc], ['Contacto', e.contacto], ['Fecha', e.fecha], ['Almacén', e.almacen], ['Base', cmMoney(e.base)], ['Impuestos', cmMoney(e.impuestos)], ['Neto', cmMoney(e.neto)]] : [])}
     </div>
-    <div style="margin-top:6px">${cmNota(f)} ${pedir}</div></div>`;
+    <div style="margin-top:6px">${f.sede ? '📍 <b>' + escAg(f.sede) + '</b>' + (f.sedeDireccion ? ' · ' + escAg(f.sedeDireccion) : '') + '<br>' : ''}${cmNota(f)} ${pedir}</div></div>`;
 }
 
 // ---------------------------------------------------------------- exportar
 function cmExcel() {
   if (!CM.res) return;
   const wb = XLSX.utils.book_new(), COLS = ConciliacionMes.COLUMNAS_EXCEL, R = CM.res.resumen;
-  const numCols = ['TOTAL DIAN', 'IVA DIAN', 'NETO ERP', 'DIFERENCIA'].map((c) => COLS.indexOf(c));
-  const fechaCols = ['FECHA DIAN', 'FECHA ERP'].map((c) => COLS.indexOf(c));
+  const numCols = ['TOTAL DIAN', 'IVA DIAN', 'TOTAL CUENTA WEB', 'NETO ERP', 'DIFERENCIA'].map((c) => COLS.indexOf(c));
+  const fechaCols = ['FECHA DIAN', 'FECHA CUENTA WEB', 'FECHA ERP'].map((c) => COLS.indexOf(c));
   const hoja = (filas) => {
     const aoa = [COLS].concat(filas.map((f) => ConciliacionMes.filaExcel(f)));
     const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -237,11 +302,20 @@ function cmExcel() {
     for (const c of numCols) { const col = XLSX.utils.encode_col(c); ws[XLSX.utils.encode_cell({ r: tr, c })] = { t: 'n', f: `SUBTOTAL(109,${col}2:${col}${n + 1})`, z: '#,##0.00' }; }
     ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: tr, c: COLS.length - 1 } });
     ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(1, n), c: COLS.length - 1 } }) };
-    ws['!cols'] = COLS.map((c) => ({ wch: c === 'CUFE' ? 40 : /PROVEEDOR|CONTACTO|ENLACE/.test(c) ? 32 : 14 }));
+    ws['!cols'] = COLS.map((c) => ({ wch: c === 'CUFE' ? 40 : /PROVEEDOR|CONTACTO|ENLACE|DIRECCI/.test(c) ? 32 : 14 }));
     return ws;
   };
   const res = [['ESTADO', 'DOCUMENTOS', 'TOTAL DIAN', 'TOTAL ERP']].concat(ConciliacionMes.ESTADOS.map((e) => [e.nombre, R[e.id].n, R[e.id].totalDian, R[e.id].totalErp]));
   res.push([], ['Avance de la conciliación (%)', R._avance], ['Por conciliar', R._porConciliar], []);
+  const cc = R._cuentas || {};
+  res.push(['CUENTAS DE COBRO (web vs Hiopos)', 'CANTIDAD', 'VALOR'], ['Subidas en la web', cc.n || 0, cc.total || 0], ['Ingresadas en el ERP', cc.ingresadas || 0, cc.totalIngresadas || 0],
+    ['Por ingresar', cc.porIngresar || 0, cc.totalPorIngresar || 0], ['En el ERP sin soporte en la web', cc.sinWeb || 0, cc.totalSinWeb || 0], ['Ingresadas con valor distinto', cc.conDiferencia || 0, ''], []);
+  // resumen por sede (lo que se puede trabajar con cada sede)
+  const porSede = {};
+  for (const f of CM.res.filas) { const k = f.sede || '(sin sede)'; const x = porSede[k] || (porSede[k] = { dir: f.sedeDireccion || '', n: 0, falt: 0, cc: 0, sinWeb: 0, erp: 0 }); x.n++; if (f.estado === 'FALTANTE') x.falt++; if (f.estado === 'CC_POR_INGRESAR') x.cc++; if (f.estado === 'CC_SIN_WEB') x.sinWeb++; if (f.estado === 'ERP_SIN_DIAN') x.erp++; }
+  res.push(['SEDE', 'DIRECCIÓN', 'DOCUMENTOS', 'FALTANTES EN EL ERP', 'CUENTAS POR INGRESAR', 'CUENTAS SIN SOPORTE WEB', 'ERP SIN DIAN']);
+  Object.keys(porSede).sort().forEach((k) => { const x = porSede[k]; res.push([k, x.dir, x.n, x.falt, x.cc, x.sinWeb, x.erp]); });
+  res.push([]);
   CM.res.empresas.forEach((x) => res.push(['Empresa', x.nombre, 'Período', x.periodo, 'Contexto', x.contexto || '']));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(res), 'RESUMEN');
   for (const e of ConciliacionMes.ESTADOS) { const l = CM.res.filas.filter((f) => f.estado === e.id); if (l.length) XLSX.utils.book_append_sheet(wb, hoja(l), e.nombre.replace(/[\\/?*[\]:]/g, '').slice(0, 31)); }
@@ -256,7 +330,7 @@ function cmFaltantesCsv() {
   if (!CM.res) return;
   const l = CM.res.filas.filter((f) => f.estado === 'FALTANTE' || f.estado === 'NC_SIN_ENLAZAR');
   const q = (s) => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
-  const csv = ['EMPRESA;TIPO;FECHA;NUMERO;NIT;PROVEEDOR;TOTAL;CUFE;ENLACE DIAN'].concat(l.map((f) => [f.empresaNombre, f.tipo === 'nota_credito' ? 'Nota crédito' : 'Factura', f.dian.fecha, f.dian.numero, f.dian.nit, f.dian.emisor, Math.round(f.dian.total), f.dian.cufe, f.dian.cufe ? BancoUtils.urlDian(f.dian.cufe) : ''].map(q).join(';'))).join('\r\n');
+  const csv = ['EMPRESA;SEDE;DIRECCION SEDE;TIPO;FECHA;NUMERO;NIT;PROVEEDOR;TOTAL;CUFE;ENLACE DIAN'].concat(l.map((f) => [f.empresaNombre, f.sede || '', f.sedeDireccion || '', f.tipo === 'nota_credito' ? 'Nota crédito' : 'Factura', f.dian.fecha, f.dian.numero, f.dian.nit, f.dian.emisor, Math.round(f.dian.total), f.dian.cufe, f.dian.cufe ? BancoUtils.urlDian(f.dian.cufe) : ''].map(q).join(';'))).join('\r\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
   a.download = 'Faltantes_DIAN_' + ((CM.res.empresas[0] || {}).periodo || '') + '.csv'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
@@ -265,7 +339,10 @@ function cmAyuda() {
     '1. Portal DIAN → Facturación electrónica → Documentos recibidos → exporta el Excel del mes (uno por empresa: Rocoto y Arrebatao tienen NIT receptor distinto). Si quieres depurar los registros del ERP del día 1 que son facturas del mes pasado, sube también el Excel del mes anterior: el mes a conciliar es el más reciente.\n\n' +
     '2. El ERP se toma de la base (los reportes «Documentos» de Hiopos que se cargan en Cruce DIAN). Carga uno reciente que incluya los primeros días del mes siguiente. También puedes subir un CSV.\n\n' +
     '3. «Realizar cruce». Empieza por «Número errado» (te dice qué digitaron y qué debía ser) y «Diferencia de valor». Usa los filtros (fecha, valor, IVA, forma de pago, almacén, mayor valor primero).\n\n' +
-    '4. «Por conciliar» reúne los faltantes, los documentos del ERP sin DIAN y las notas crédito sin enlazar.\n\n' +
+    '4. «Por conciliar» reúne los faltantes, los documentos del ERP sin DIAN, las notas crédito sin enlazar y las cuentas de cobro pendientes.\n\n' +
+    '   Solo cuentan los proveedores que se manejan en el banco (lista de proveedores de pedidos: insumos, empaque, aseo, menaje) o que tienen documentos en el ERP; los de servicios quedan en «No es de compras».\n\n' +
+    '   Las cuentas de cobro se cruzan con las que la sede subió en la web, por número y valor: ingresadas, por ingresar y las del ERP sin soporte en la web.\n\n' +
+    '   Cada fila trae la SEDE y su dirección (por el almacén del ERP o la sede asignada en el banco); filtra por sede para trabajar con cada una.\n\n' +
     '5. «Sin valor ($0)» no se corrige cambiando un valor: hay que completar o anular el documento en Hiopos.\n\n' +
     '6. Revisa las advertencias: duplicados en el ERP (riesgo de doble pago), facturas rechazadas por la DIAN y facturas a crédito (acuse de recibo, art. 616-1 E.T.).\n\n' +
     '7. Baja el Excel (una hoja por estado, con totales que se recalculan al filtrar) y «Faltantes + CUFE» para descargar los PDF en el portal DIAN.');
