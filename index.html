@@ -250,6 +250,7 @@ tr:hover td{background:#f1f5f9}
       <option value="">📍 Todas las sedes</option>
     </select>
     <span id="caja_fmSede" style="display:none"></span>
+    <span id="chipVistaMarcas"></span>
     <span class="sp"></span>
     <button id="btnManual" style="display:none" title="Manual de uso (se abre en otra pestaña)" onclick="abrirManual()">📖 Manual</button>
     <button onclick="salir()">Salir</button>
@@ -486,6 +487,20 @@ tr:hover td{background:#f1f5f9}
 <script src="js/menu-lateral.js"></script>
 <script>
 const SB = supabase.createClient("https://egzggxwfyqeihzgpjgmp.supabase.co", "sb_publishable_3rzP6pCef1S5nRzFkG-eHw_-BF73n91");
+let VISTA_MARCAS=null;   // (02/12/2026) administrador con «solo estas marcas» (perfiles.marcas_vista): Set de marca_id o null = todas
+// sedes que se ofrecen en los selectores: las del alcance (analista) y, si el admin tiene vista por marcas, solo las de esas marcas
+function sedesVista(){ const l=AnalistaSedes.permitidas(sedes,alcanceUsuario); return VISTA_MARCAS?l.filter(s=>VISTA_MARCAS.has(Number(s.marca_id))):l; }
+function marcaVisible(m){ return !VISTA_MARCAS || m==null || VISTA_MARCAS.has(Number(m)); }
+function verTodasLasMarcas(si){ try{ if(si) sessionStorage.setItem("verTodasMarcas","1"); else sessionStorage.removeItem("verTodasMarcas"); }catch(e){} location.reload(); }
+function pintarChipVistaMarcas(){
+  const el=$("chipVistaMarcas"); if(!el) return;
+  if(!VISTA_MARCAS_CONF){ el.innerHTML=""; return; }
+  const nom=[...VISTA_MARCAS_CONF].map(id=>(typeof MARCA_NOMBRE!=="undefined"&&MARCA_NOMBRE.get(id))||("marca "+id)).join(" · ");
+  el.innerHTML=VISTA_MARCAS
+    ? `<span class="badge" style="background:#ecfdf5;border-color:#6ee7b7;color:#065f46" title="Solo ves la información de estas marcas. Las demás las manejan sus analistas.">👁 ${escAg(nom)}</span> <a href="#" onclick="verTodasLasMarcas(true);return false" class="mut" title="Ver también las demás marcas (solo en esta pestaña)">ver todas</a>`
+    : `<span class="badge" style="background:#fff7ed;border-color:#fdba74;color:#9a3412">👁 Todas las marcas</span> <a href="#" onclick="verTodasLasMarcas(false);return false" class="mut">volver a ${escAg(nom)}</a>`;
+}
+let VISTA_MARCAS_CONF=null;
 let alcanceUsuario=null;   // { restringido, sedes } del usuario (mi_alcance): un analista con sedes asignadas solo ve/pide las suyas
 let usuario=null, perfil=null, facturas=[], novedades=[], sedes=[], pedidos=[], pedidosCargados=false, pedVista="pendiente", modulo="banco";
 let tipo="factura", vista="pool", novActual=null, sedeFijaId=null;   // sedeFijaId: usuario de UNA sola sede (13/10/2026)
@@ -511,6 +526,11 @@ async function sesion(u){
   if(perfil.activo===false){ await SB.auth.signOut(); usuario=null; perfil=null; $("lerr").textContent="Tu usuario está desactivado. Habla con el administrador."; return; }
   await cargarPermisos();     // permisos del perfil (js/usuarios-ui.js); si falla, los de origen de su nivel
   try{ const ra=await SB.rpc("mi_alcance"); alcanceUsuario=ra.error?null:ra.data; }catch(e){ alcanceUsuario=null; }   // sedes del analista (la base ya filtra; esto solo acota los selectores)
+  // (02/12/2026) «a mí que solo me salga Rocoto y Arrebatao»: el admin puede tener marcas_vista; sigue siendo admin (usuarios, configuracion),
+  // pero el banco, los pedidos y los selectores muestran solo esas marcas. «ver todas» lo quita SOLO en esta pestaña. Si la columna no existe, nada cambia.
+  try{ if(p.rol==="admin"){ const rv=await SB.from("perfiles").select("marcas_vista").eq("user_id",u.id).single();
+    const mv=(!rv.error&&rv.data&&Array.isArray(rv.data.marcas_vista))?rv.data.marcas_vista.map(Number).filter(Boolean):[];
+    if(mv.length){ VISTA_MARCAS_CONF=new Set(mv); let todas=false; try{ todas=sessionStorage.getItem("verTodasMarcas")==="1"; }catch(e){} VISTA_MARCAS=todas?null:VISTA_MARCAS_CONF; } } }catch(e){ VISTA_MARCAS=null; }
   $("login").style.display="none"; $("app").style.display="block";
   try{ pintarBotonManual(); }catch(e){}     // 📖 Manual: solo si su perfil tiene algun manual habilitado
   if(perfil.debe_cambiar_clave) await exigirCambioClave();     // contraseña temporal: hay que cambiarla antes de seguir
@@ -522,7 +542,7 @@ async function sesion(u){
   if(perfil.rol==="admin"||perfil.rol==="pagos"){
     $("caja_fmSede").style.display="inline-block";
     const porMarca={};
-    AnalistaSedes.permitidas(sedes,alcanceUsuario).forEach(s=>{
+    sedesVista().forEach(s=>{
       const marca=(s.marcas&&s.marcas.nombre)||"Sin marca";
       (porMarca[marca]=porMarca[marca]||[]).push(s);
     });
@@ -541,7 +561,8 @@ async function sesion(u){
   // ultima vez sin darse cuenta -> el PDF se intentaba desbloquear con el NIT de OTRA marca. Ahora el selector: (a) solo ofrece SUS
   // marcas (igual que #fSede), (b) arranca sin elegir (no la primera de la lista), y subirPdfs() exige elegirla antes de subir.
   const marcaIdsAg=(alcanceUsuario&&alcanceUsuario.restringido)?new Set(AnalistaSedes.permitidas(sedes,alcanceUsuario).map(s=>s.marca_id)):null;
-  $("mar").innerHTML='<option value="">— elige la marca —</option>'+(ms||[]).filter(m=>!marcaIdsAg||marcaIdsAg.has(m.id)).map(m=>`<option value="${m.id}">${m.nombre}</option>`).join("");
+  pintarChipVistaMarcas();
+  $("mar").innerHTML='<option value="">— elige la marca —</option>'+(ms||[]).filter(m=>(!marcaIdsAg||marcaIdsAg.has(m.id))&&marcaVisible(m.id)).map(m=>`<option value="${m.id}">${m.nombre}</option>`).join("");
   const sv=s||sedeFija;
   $("sede").textContent=(sv?sv.nombre:"—")+(sv&&sv.marcas?" · "+sv.marcas.nombre:"");
   if(perfil.rol==="sede") await pintarCambioSede();   // (10/11/2026) usuario de sede que trabaja en varias sedes (ej. Planta)
@@ -649,7 +670,7 @@ async function nuevoPedido(){
     $("np_sede").disabled=true;
   }else{
     $("np_sede").disabled=false;
-    $("np_sede").innerHTML=AnalistaSedes.permitidas(sedes,alcanceUsuario).map(s=>{
+    $("np_sede").innerHTML=sedesVista().map(s=>{
       // La marca viene EN LA MISMA fila de la sede (marcas(nombre)): no depende de
       // ninguna variable global. Se agregan respaldos por si viniera de otro lado.
       let et="";
@@ -2139,7 +2160,7 @@ async function cargarPedidos(){
   else{ const sf=sedesFiltro(); if(sf.length) query=query.in("sede_id",sf); }   // (13/10/2026) varias sedes
   const {data,error}=await query;
   if(error){$("listaped").innerHTML='<div class="vacio">No pude cargar los pedidos: '+error.message+'</div>';return;}
-  pedidos=data||[]; pedidosCargados=true;
+  pedidos=(data||[]).filter(x=>{ if(!VISTA_MARCAS) return true; const m=x.marca_id!=null?x.marca_id:((sedes.find(s=>s.id===x.sede_id)||{}).marca_id); return marcaVisible(m); }); pedidosCargados=true;   // (02/12/2026) vista por marcas
   if(typeof cargarFotosFactura==="function") await cargarFotosFactura();   // (14/10/2026) fotos de factura que esperan
   pintarPedidos();
   await cargarOrdenes();   // estado del bot local (ordenes)
@@ -3521,7 +3542,7 @@ async function cargar(){
     f.push(...data);
     if(data.length<1000) break;
   }
-  facturas=f;
+  facturas=VISTA_MARCAS?f.filter(x=>marcaVisible(x.marca_id)):f;   // (02/12/2026) admin con vista por marcas
   // (04/11/2026) proveedores de SERVICIOS (no son de insumo): sus facturas se apartan en «🧾 Servicios» (no se borran)
   try{ const ps=await SB.from("proveedor_servicio").select("nit,nombre"); SERVICIO_NITS=ps.error?new Map():new Map((ps.data||[]).map(x=>[String(x.nit),x.nombre||""])); }catch(e){ SERVICIO_NITS=new Map(); }
   // (28/10/2026) por paginas: hay mas de 1.000 novedades y solo llegaban las primeras 1.000
