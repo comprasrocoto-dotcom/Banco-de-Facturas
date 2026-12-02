@@ -95,6 +95,14 @@ tr:hover td{background:#f1f5f9}
 .np-sec[data-paso] .np-tit::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--np-acento);margin-right:8px;vertical-align:0;box-shadow:0 0 0 3px var(--np-tinte)}
 .np-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}
 .np-grid .np-ancho{grid-column:1/-1}
+/* (02/12/2026) hora de recepcion resaltada: ambar suave mientras falta, verde cuando ya se eligio */
+.np-hora{background:#fffbeb;border:1px solid #fcd34d;border-left:4px solid #f59e0b;border-radius:10px;padding:10px 12px;margin:4px 0 12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;transition:background .2s,border-color .2s}
+.np-hora label{color:#78350f;margin:0}
+.np-hora select{max-width:260px;margin:0;border-color:#fbbf24;background:#fff;font-weight:600}
+.np-hora .np-hora-ayuda{flex-basis:100%;color:#92400e;font-size:12.5px}
+.np-hora.ok{background:#f0fdf4;border-color:#86efac;border-left-color:#16a34a}
+.np-hora.ok label,.np-hora.ok .np-hora-ayuda{color:#166534}
+.np-hora.ok select{border-color:#4ade80}
 @media (max-width:900px){.np-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){.np-grid{grid-template-columns:1fr}}
 .np-cuenta{background:#dcfce7;color:#166534;border-color:#86efac}
@@ -603,7 +611,7 @@ async function nuevoPedido(){
   const hoy=(typeof BancoUtils!=="undefined" && BancoUtils.hoyColombia) ? BancoUtils.hoyColombia() : new Date().toLocaleDateString("en-CA",{timeZone:"America/Bogota"});
   $("np_fecha").value=hoy; $("np_entrega").value=""; $("np_obs").value=""; $("np_resp").value="";
   // (02/12/2026) hora desde la que la sede recibe mercancia: OBLIGATORIA y SIN valor por defecto (cada pedido la elige: asi no queda "11" para todo)
-  { const sh=$("np_hora"); if(sh){ if(sh.options.length<=1){ for(let m=4*60;m<=20*60;m+=30){ const v=String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0"); const o=document.createElement("option"); o.value=v; o.textContent=(typeof EnvioPedido!=="undefined"&&EnvioPedido.horaTexto)?EnvioPedido.horaTexto(v):v; sh.appendChild(o); } } sh.value=""; } }
+  { const sh=$("np_hora"); if(sh){ if(sh.options.length<=1){ for(let m=4*60;m<=20*60;m+=30){ const v=String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0"); const o=document.createElement("option"); o.value=v; o.textContent=(typeof EnvioPedido!=="undefined"&&EnvioPedido.horaTexto)?EnvioPedido.horaTexto(v):v; sh.appendChild(o); } } sh.value=""; const cj=$("np_hora_caja"); if(cj) cj.classList.remove("ok"); } }
   $("np_tipo").value="Pedido";   // (06/10/2026) tipo por defecto al abrir; antes arrancaba en Requisicion o con el ultimo usado (Clonar lo cambia despues)
   if(!provs.length){
     // Se pide por paginas: la API corta en 1.000 filas y maximos_minimos ya tiene mas.
@@ -4352,9 +4360,9 @@ async function guardarNov(){
       <div><label class="mut">Responsable</label><input id="np_resp" placeholder="quién pide"></div>
       <div><label class="mut">Fecha</label><input type="date" id="np_fecha"></div>
       <div><label class="mut">Fecha de entrega</label><input type="date" id="np_entrega"></div>
-      <div class="np-ancho"><label class="mut"><b style="color:#0f172a">⏰ ¿Desde qué hora hay alguien en la sede para RECIBIR la mercancía?</b> <b style="color:#b91c1c">*</b></label>
-        <select id="np_hora" style="max-width:260px"><option value="">— Elige la hora —</option></select>
-        <div class="mut" style="margin:2px 0 10px">La hora real en que llega la <b>primera persona que puede recibir y revisar</b> el pedido (no la hora de abrir al público). El proveedor la verá en el pedido.</div></div>
+      <div class="np-ancho np-hora" id="np_hora_caja"><label><b>⏰ ¿Desde qué hora hay alguien en la sede para RECIBIR la mercancía?</b> <b style="color:#b91c1c">*</b></label>
+        <select id="np_hora" onchange="$('np_hora_caja').classList.toggle('ok',!!this.value)"><option value="">— Elige la hora —</option></select>
+        <div class="np-hora-ayuda">La hora real en que llega la <b>primera persona que puede recibir y revisar</b> el pedido (no la hora de abrir al público). El proveedor la verá en el pedido.</div></div>
       <div class="np-ancho"><label class="mut">Observación</label><input id="np_obs" placeholder="opcional (ej: entregar antes de las 10 a. m.)"></div>
     </div>
   </div>
