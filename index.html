@@ -359,7 +359,18 @@ tr:hover td{background:#f1f5f9}
         <input type="date" id="fped_desde" style="width:auto;margin:0" onchange="pintarPedidos()">
         <span class="mut">→</span>
         <input type="date" id="fped_hasta" style="width:auto;margin:0" onchange="pintarPedidos()">
-        <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';pintarPedidos()">limpiar</button>
+        <span class="mut">Estado:</span>
+        <select id="fped_estado" style="width:auto;margin:0" onchange="pintarPedidos()" title="Filtra por el estado que se ve en cada pedido (busca en todos los pedidos, no solo en la pestaña)">
+          <option value="">Todos los estados</option>
+          <option value="sin_factura">⏳ Pendiente (sin factura ni foto)</option>
+          <option value="esperando">📸 Esperando la factura (foto subida)</option>
+          <option value="novedad">⚠️ Foto con novedad</option>
+          <option value="amarrado">🧾 Con factura amarrada (falta ERP)</option>
+          <option value="atrasado">⏰ Atrasados (días sin factura)</option>
+          <option value="facturado">✓ Facturado</option>
+          <option value="anulado">✕ Anulado</option>
+        </select>
+        <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';if($('fped_estado'))$('fped_estado').value='';pintarPedidos()">limpiar</button>
         <input id="qp" placeholder="🔎 N° de orden, proveedor o factura" style="width:260px;margin:0" oninput="pintarPedidos()">
       </div>
       <div id="alertaAtrasados" style="display:none;margin-bottom:10px"></div>
@@ -2133,14 +2144,28 @@ async function cargarPedidos(){
   pintarPedidos();
   await cargarOrdenes();   // estado del bot local (ordenes)
 }
+// (02/12/2026) estado que se VE en cada pedido (para el filtro «Estado»): las mismas etiquetas de la lista
+function estadoVistaPedido(p){
+  if(p.estado==="anulado") return "anulado";
+  if(p.estado==="facturado") return "facturado";
+  const x=(typeof FF!=="undefined"&&FF.porPedido)?FF.porPedido[p.id]:null;
+  const fotoVisible=x && !(p.factura_cufe && (x.tipo_doc||"factura")==="factura");   // misma regla que fotoFacturaBadge
+  if(fotoVisible) return x.estado==="NOVEDAD"?"novedad":"esperando";
+  if(p.factura_cufe) return "amarrado";
+  return "sin_factura";
+}
 function pintarPedidos(){
   const q=($("qp").value||"").trim().toLowerCase();
-  let l=pedidos.filter(p=>pedVista=="todos"||p.estado===pedVista);
+  const fEst=($("fped_estado")&&$("fped_estado").value)||"";
+  const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
+  // con un estado elegido se busca en TODOS los pedidos (no solo en la pestaña), si no la pestaña dejaria la lista vacia (ej. «Facturado» en Pendientes)
+  let l=fEst ? pedidos.slice() : pedidos.filter(p=>pedVista=="todos"||p.estado===pedVista);
   // (15/10/2026) a la SEDE (y al usuario de una sola sede) "Pendientes" le muestra solo lo que AUN NO TIENE FACTURA amarrada: lo ya
   // amarrado esta en manos del agente/analista (se ve en «Todos» hasta que quede facturado). Admin y analistas siguen viendo todo.
-  if(pedVista==="pendiente" && ((perfil&&perfil.rol==="sede") || (typeof sedeFijaId!=="undefined"&&sedeFijaId))) l=l.filter(p=>!p.factura_cufe);
+  if(!fEst && pedVista==="pendiente" && ((perfil&&perfil.rol==="sede") || (typeof sedeFijaId!=="undefined"&&sedeFijaId))) l=l.filter(p=>!p.factura_cufe);
+  if(fEst==="atrasado") l=hoyAtr?PedidosAtrasados.lista(l,hoyAtr):[];
+  else if(fEst) l=l.filter(p=>estadoVistaPedido(p)===fEst);
   pintarAlertaAtrasados();
-  const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
   if(pedSoloAtrasados&&hoyAtr) l=PedidosAtrasados.lista(l,hoyAtr);
   // Filtro por fecha
   const fd=$("fped_desde").value, fh=$("fped_hasta").value;
