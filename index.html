@@ -492,6 +492,8 @@ let VISTA_MARCAS=null;   // (02/12/2026) administrador con «solo estas marcas»
 // sedes que se ofrecen en los selectores: las del alcance (analista) y, si el admin tiene vista por marcas, solo las de esas marcas
 function sedesVista(){ const l=AnalistaSedes.permitidas(sedes,alcanceUsuario); return VISTA_MARCAS?l.filter(s=>VISTA_MARCAS.has(Number(s.marca_id))):l; }
 function marcaVisible(m){ return !VISTA_MARCAS || m==null || VISTA_MARCAS.has(Number(m)); }
+// (03/12/2026) marca de un pedido (la suya o la de su sede) visible en la vista por marcas; sin pedido conocido no se esconde
+function marcaVisibleDePedido(p){ if(!p) return true; const m=p.marca_id!=null?p.marca_id:((sedes.find(s=>s.id===p.sede_id)||{}).marca_id); return marcaVisible(m); }
 function verTodasLasMarcas(si){ try{ if(si) sessionStorage.setItem("verTodasMarcas","1"); else sessionStorage.removeItem("verTodasMarcas"); }catch(e){} location.reload(); }
 function pintarChipVistaMarcas(){
   const el=$("chipVistaMarcas"); if(!el) return;
@@ -3106,6 +3108,8 @@ async function cargarErroresIngreso(){
     // (25/10/2026) de que sede/marca es cada uno (se ve al lado del numero)
     const ids=ingresoDocs.map(d=>d.pedido_id).filter(Boolean);
     if(ids.length){ const pq=await SB.from("pedidos").select("id,numero,proveedor_texto,sede_id,sede_texto,marca_id,fecha,factura_cufe,numero_factura").in("id",ids); const mp=new Map((pq.data||[]).map(p=>[p.id,p])); ingresoDocs.forEach(d=>{ d._ped=mp.get(d.pedido_id)||null; }); }
+    // (03/12/2026) «quita tambien de aca todo lo de 123 wok»: la vista por marcas (VISTA_MARCAS) tambien aplica a «Documentos con novedad»
+    if(typeof VISTA_MARCAS!=="undefined"&&VISTA_MARCAS) ingresoDocs=ingresoDocs.filter(d=>marcaVisibleDePedido(d._ped));
   }catch(e){ ingresoDocs=[]; }
   const sedeDeDoc=(d)=>{ const p=d._ped; if(!p||typeof IngresoElegir==="undefined") return ""; const sd=typeof sedes!=="undefined"?sedes:[]; const m=IngresoElegir.marcaDe(p,sd).nombre, s2=IngresoElegir.sedeDe(p,sd).nombre; return (m?m+" · ":"")+s2; };
   const hAv=await avisosUltimasCorridas();   // (28/10/2026) lo que el agente SALTO (no queda en la cola como error)
@@ -3145,7 +3149,7 @@ async function avisosUltimasCorridas(){
       }
       AVISOS_CORRIDA.lista=lista;
     }
-    const L=AVISOS_CORRIDA.lista; if(!L.length) return "";
+    const L=AVISOS_CORRIDA.lista.filter(x=>marcaVisibleDePedido(x.ped)); if(!L.length) return "";   // (03/12/2026) vista por marcas
     const sd=typeof sedes!=="undefined"?sedes:[];
     const donde=(p)=>{ if(typeof IngresoElegir==="undefined") return p.sede_texto||""; const m=IngresoElegir.marcaDe(p,sd).nombre, s2=IngresoElegir.sedeDe(p,sd).nombre; return (m?m+" · ":"")+(s2||p.sede_texto||""); };
     return `<div class="card" style="border-left:5px solid #b91c1c;margin-top:8px"><div style="font-weight:700;color:#b91c1c">⚠️ Pedidos que el agente no pudo ingresar en sus últimas corridas (${L.length})</div>
