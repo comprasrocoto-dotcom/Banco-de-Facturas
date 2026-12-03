@@ -122,6 +122,68 @@ EXPORTAR.defs.perfiles = { nombre: 'perfiles', hoja: 'Perfiles', columnas: [
   { t: 'Perfil', v: (p) => p.nombre }, { t: 'Descripción', v: (p) => p.descripcion }, { t: 'Nivel de datos', v: (p) => p.nivel }, { t: 'De origen', v: (p) => !!p.sistema }, { t: 'Activo', v: (p) => !!p.activo },
   { t: 'Permisos', v: (p) => ((typeof USR !== 'undefined' && USR.permisosPorPerfil && USR.permisosPorPerfil[p.id]) || []).length } ] };
 
+// (03/12/2026) «aca dame la opcion de descargar en Excel los pedidos que quedaron pendientes» (cuadro del AGENTE DE INGRESOS).
+// Lista lo que el agente NO termino: lo de esta orden que quedo con error o sin procesar (ingreso_documento.orden_id) y ademas todo lo
+// que sigue por ingresar (pedido con factura amarrada, sin facturar y sin N° de ingreso), que es lo que tomara la proxima orden.
+// Solo LEE. Respeta la vista por marcas (VISTA_MARCAS) y lo que la base deja ver a cada usuario.
+const ING_ESTADO_TXT = { PENDIENTE: 'En cola', PROCESANDO: 'Se estaba procesando', PEDIDO_CREADO: 'Montado en el ERP, falta facturar', FACTURANDO: 'Se estaba facturando',
+  ERROR: 'Con error', PENDIENTE_REINTENTO: 'Pendiente: se reintenta en la próxima orden' };
+const expFactNum = (f) => (f ? (f.documento || ((f.prefijo || '') + (f.folio || '')) || null) : null);
+EXPORTAR.ordenPend = null;
+EXPORTAR.defs.ingreso_pendientes = { nombre: 'pendientes_del_agente', hoja: 'Pendientes del agente', columnas: [
+  { t: 'Situación', v: (r) => r.situacion }, { t: 'N° pedido', v: (r) => r.p.numero }, { t: 'Fecha pedido', v: (r) => r.p.fecha },
+  { t: 'Marca', v: (r) => expMarca(r.p.marca_id != null ? r.p.marca_id : (expSedeFila(r.p.sede_id) || {}).marca_id) }, { t: 'Sede', v: (r) => expSede(r.p.sede_id) || r.p.sede_texto },
+  { t: 'Proveedor', v: (r) => r.p.proveedor_texto || (r.f && r.f.emisor) }, { t: 'NIT proveedor', v: (r) => r.p.nit_proveedor || (r.f && r.f.nit_emisor) },
+  { t: 'N° factura', v: (r) => r.p.numero_factura || expFactNum(r.f) }, { t: 'Fecha factura', v: (r) => r.f && r.f.fecha_emision }, { t: 'Total factura', v: (r) => (r.f ? expNum(r.f.total) : null) },
+  { t: 'N° pedido en el ERP', v: (r) => r.p.pedido_erp }, { t: 'Estado en el agente', v: (r) => (r.d ? ING_ESTADO_TXT[r.d.estado] || r.d.estado : 'Todavía no lo ha tomado') },
+  { t: 'Etapa', v: (r) => (r.d ? r.d.error_etapa || r.d.etapa : null) }, { t: 'Motivo del error', v: (r) => (r.d ? r.d.error : null) },
+  { t: 'Intentos', v: (r) => (r.d ? expNum(r.d.intentos) : null) }, { t: 'Orden #', v: (r) => (r.d ? r.d.orden_id : null) },
+  { t: 'Última actualización', v: (r) => (r.d && r.d.actualizado_en ? String(r.d.actualizado_en).slice(0, 16).replace('T', ' ') : null) } ],
+  datos: async () => {
+    const ordenId = Number(EXPORTAR.ordenPend) || null;
+    const chk = (r) => { if (r.error) throw new Error(r.error.message); return r.data || []; };
+    const trozos = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
+    // 1) lo de ESTA orden que no se completo
+    const docsOrden = ordenId ? chk(await SB.from('ingreso_documento').select('pedido_id,numero,estado,etapa,error_etapa,error,intentos,orden_id,actualizado_en').eq('orden_id', ordenId).neq('estado', 'COMPLETADO')) : [];
+    // 2) todo lo que sigue por ingresar (factura amarrada, sin facturar)
+    const SEL = 'id,numero,fecha,sede_id,sede_texto,marca_id,proveedor_texto,nit_proveedor,factura_cufe,numero_factura,pedido_erp,estado';
+    const peds = new Map();
+    for (let desde = 0; desde < 20000; desde += 1000) {
+      const pag = chk(await SB.from('pedidos').select(SEL).not('factura_cufe', 'is', null).not('estado', 'in', '("facturado","anulado")').order('id').range(desde, desde + 999));
+      pag.forEach((p) => peds.set(p.id, p)); if (pag.length < 1000) break;
+    }
+    const faltan = docsOrden.map((d) => d.pedido_id).filter((id) => id && !peds.has(id));
+    for (const t of trozos(faltan, 150)) chk(await SB.from('pedidos').select(SEL).in('id', t)).forEach((p) => peds.set(p.id, p));
+    const lista = [...peds.values()].filter((p) => typeof marcaVisible !== 'function' || marcaVisible(p.marca_id != null ? p.marca_id : (expSedeFila(p.sede_id) || {}).marca_id));
+    // 3) estado en la cola del agente y datos de la factura
+    const docs = new Map(docsOrden.map((d) => [d.pedido_id, d]));
+    for (const t of trozos(lista.map((p) => p.id).filter((id) => !docs.has(id)), 150)) chk(await SB.from('ingreso_documento').select('pedido_id,numero,estado,etapa,error_etapa,error,intentos,orden_id,actualizado_en').in('pedido_id', t)).forEach((d) => docs.set(d.pedido_id, d));
+    const facs = new Map();
+    for (const t of trozos([...new Set(lista.map((p) => p.factura_cufe).filter(Boolean))], 100)) chk(await SB.from('facturas').select('cufe,documento,prefijo,folio,emisor,nit_emisor,total,fecha_emision,num_ingreso').in('cufe', t)).forEach((f) => facs.set(f.cufe, f));
+    const filas = [];
+    for (const p of lista) {
+      const d = docs.get(p.id) || null, f = facs.get(p.factura_cufe) || null, deOrden = !!(d && ordenId && d.orden_id === ordenId);
+      if (!deOrden) {
+        if (d && d.estado === 'COMPLETADO') continue;                                   // ya lo ingreso el agente
+        if (f && f.num_ingreso && String(f.num_ingreso).trim()) continue;              // ya tiene N° de ingreso (a mano o por el agente)
+      }
+      let situacion, orden;
+      if (deOrden && d.estado === 'ERROR') { situacion = 'Con error en esta orden'; orden = 0; }
+      else if (deOrden) { situacion = 'Quedó sin terminar en esta orden'; orden = 1; }
+      else if (d && d.estado === 'ERROR') { situacion = 'Con error (orden anterior)'; orden = 2; }
+      else if (p.pedido_erp) { situacion = 'Por ingresar: montado en el ERP, falta facturar'; orden = 3; }
+      else { situacion = 'Por ingresar: no alcanzó a entrar'; orden = 4; }
+      filas.push({ p, d, f, situacion, orden });
+    }
+    filas.sort((a, b) => a.orden - b.orden || String(a.p.fecha || '').localeCompare(String(b.p.fecha || '')) || a.p.id - b.p.id);
+    return filas;
+  } };
+function excelPendientesOrden(id) {
+  EXPORTAR.ordenPend = Number(id) || null;
+  EXPORTAR.defs.ingreso_pendientes.nombre = 'pendientes_del_agente' + (EXPORTAR.ordenPend ? '_orden_' + EXPORTAR.ordenPend : '');
+  return exportarDescargar('ingreso_pendientes', 'xlsx');
+}
+
 // ---- botones (HTML) y descarga
 function exportarBotones(clave, opciones) {
   const o = opciones || {};
