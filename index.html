@@ -373,6 +373,7 @@ tr:hover td{background:#f1f5f9}
         </select>
         <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';if($('fped_estado'))$('fped_estado').value='';pintarPedidos()">limpiar</button>
         <input id="qp" placeholder="🔎 N° de orden, proveedor o factura" style="width:260px;margin:0" oninput="pintarPedidos()">
+        <span data-exp="pedidos" title="Baja en Excel los pedidos que ves (con el estado, la factura, la sede, los días sin factura...)"></span>
       </div>
       <div id="alertaAtrasados" style="display:none;margin-bottom:10px"></div>
       <div id="estadoOrden" style="display:none;margin-bottom:10px"></div>
@@ -3348,13 +3349,13 @@ async function ingresoReintentarElegidos(lista,estados){
   return true;
 }
 // (25/10/2026) «🤖 Ingresar solo este» desde el detalle del pedido
-async function ingresarSoloPedido(id){
+async function ingresarSoloPedido(id,yaConfirmado){   // (03/12/2026) yaConfirmado: el usuario ya dijo que si (ej. al corregir el numero de la foto)
   // (25/10/2026) tambien desde la lista de documentos con novedad (el pedido puede no estar cargado en la pantalla)
   let p=(typeof pedidos!=="undefined"&&pedidos.find(x=>x.id===id))||(((typeof ingresoDocs!=="undefined"?ingresoDocs:[]).find(d=>d.pedido_id===id)||{})._ped);
   if(!p){ const q=await SB.from("pedidos").select("id,numero,proveedor_texto,sede_id,sede_texto,marca_id").eq("id",id).maybeSingle(); p=q.data; }
   if(!p){ alert("No encontré ese pedido."); return; }
   const sd=typeof sedes!=="undefined"?sedes:[], dondeP=(typeof IngresoElegir!=="undefined")?((IngresoElegir.marcaDe(p,sd).nombre?IngresoElegir.marcaDe(p,sd).nombre+" · ":"")+IngresoElegir.sedeDe(p,sd).nombre):"";
-  if(!confirm("Se va a ingresar al ERP SOLO el pedido "+(p.numero||"")+" · "+(p.proveedor_texto||"")+(dondeP?" ("+dondeP+")":"")+".\n\n¿Pedimos la orden?")) return;
+  if(!yaConfirmado && !confirm("Se va a ingresar al ERP SOLO el pedido "+(p.numero||"")+" · "+(p.proveedor_texto||"")+(dondeP?" ("+dondeP+")":"")+".\n\n¿Pedimos la orden?")) return;
   const est=new Map(); try{ const d=await SB.from("ingreso_documento").select("pedido_id,estado").eq("pedido_id",id); (d.data||[]).forEach(x=>est.set(x.pedido_id,x.estado)); }catch(e){}
   if(!(await ingresoReintentarElegidos([p],est))) return;
   const r=await SB.from("ordenes").insert({tipo:"ingresos",estado:"pendiente",pedida_por:usuario.id,pedido_ids:[id]});
