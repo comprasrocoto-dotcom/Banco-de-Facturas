@@ -216,7 +216,8 @@ async function pintarDocsPedido(pedidoId) {
   const caja = $('docs_' + pedidoId); if (!caja) return;
   let l = [];
   try {
-    const r = await SB.from('factura_foto').select('id,tipo_doc,numero,estado,motivo,foto,novedad_tipo,novedad,creado_en').eq('pedido_id', pedidoId).neq('estado', 'CANCELADA').order('creado_en', { ascending: false });
+    let r = await SB.from('factura_foto').select('id,tipo_doc,numero,estado,motivo,foto,novedad_tipo,novedad,creado_en,numero_original').eq('pedido_id', pedidoId).neq('estado', 'CANCELADA').order('creado_en', { ascending: false });
+    if (r.error) r = await SB.from('factura_foto').select('id,tipo_doc,numero,estado,motivo,foto,novedad_tipo,novedad,creado_en').eq('pedido_id', pedidoId).neq('estado', 'CANCELADA').order('creado_en', { ascending: false });   // base sin factura_foto_corregir_numero.sql
     if (r.error) return; l = r.data || [];
   } catch (e) { return; }
   if (!l.length) { caja.innerHTML = ''; return; }
@@ -225,7 +226,8 @@ async function pintarDocsPedido(pedidoId) {
     <div style="font-weight:700;color:#1e3a8a">📎 DOCUMENTOS DEL PEDIDO (fotos)</div>
     ${l.map((x) => `<div class="row" style="gap:8px;padding:6px 0;border-bottom:1px solid var(--line)">
       <span class="badge">${escAg(FacturaFoto.nombreTipo(x.tipo_doc || 'factura'))}${x.numero && x.numero !== 'SN' ? ' ' + escAg(x.numero) : ''}</span>
-      <span class="mut" style="flex:1 1 200px">${escAg(FacturaFoto.aviso(x))}${x.novedad_tipo ? `<div style="color:#92400e">📣 ${escAg(nov(x.novedad_tipo))}: ${escAg(x.novedad || '')}</div>` : ''}</span>
+      <span class="mut" style="flex:1 1 200px">${escAg(FacturaFoto.aviso(x))}${x.numero_original ? `<div>✏️ Número corregido (la sede había escrito ${escAg(x.numero_original)})</div>` : ''}${x.novedad_tipo ? `<div style="color:#92400e">📣 ${escAg(nov(x.novedad_tipo))}: ${escAg(x.novedad || '')}</div>` : ''}</span>
+      ${ffPuedeCorregir(x) ? `<button title="La sede escribió mal el número: corrígelo y se intenta amarrar otra vez" onclick="ffCorregirNumero(${Number(x.id)},${Number(pedidoId)},'${escAg(x.numero || '')}')">✏️ Corregir número</button>` : ''}
       ${x.foto ? `<button onclick="verPdfArchivo('${escAg(x.foto)}')">👁 Ver foto</button>` : ''}</div>`).join('')}
   </div>`;
 }
@@ -246,4 +248,29 @@ function fotoFacturaBadge(p) {
   const nov = x.estado === 'NOVEDAD', nc = x.tipo_doc === 'nota_credito';
   return '<span class="badge" style="' + (nov ? 'background:#fef3c7;color:#92400e' : 'background:#e0f2fe;color:#075985') + '" title="' + escAg(FacturaFoto.aviso(x)) + '">' +
     (nov ? '⚠️ Foto ' : '📸 Esperando ') + (nc ? 'NC ' : '') + escAg(x.numero) + '</span>';
+}
+
+// (02/12/2026) «Dame la opcion de modificar este campo, ya que algunas sedes las ponen mal en ocasiones»: el admin o el analista corrige
+// el numero de una foto que esta esperando o con novedad (ej. DVDM7811720 -> FVDM7811720) y se vuelve a intentar amarrar en el momento.
+// La base guarda lo que habia escrito la sede (numero_original), quien y cuando (supabase/factura_foto_corregir_numero.sql).
+function ffPuedeCorregir(x) {
+  return !!x && ['ESPERANDO', 'NOVEDAD'].includes(x.estado) && ['factura', 'nota_credito'].includes(x.tipo_doc || 'factura')
+    && typeof perfil !== 'undefined' && perfil && (perfil.rol === 'admin' || perfil.rol === 'pagos');
+}
+async function ffCorregirNumero(id, pedidoId, actual) {
+  const nuevo = prompt('Número del documento como sale en el papel (la sede escribió: ' + actual + '):', actual);
+  if (nuevo == null) return;
+  const limpio = String(nuevo).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!limpio || limpio === actual) return;
+  try {
+    const r = await SB.rpc('factura_foto_corregir_numero', { p_id: id, p_numero: limpio });
+    if (r.error) throw r.error;
+    const d = r.data || {};
+    if (d.estado === 'AMARRADA') alert('✅ Número corregido a ' + d.numero + '. Encontré el documento ' + (d.documento || d.numero) + ' en el banco y quedó amarrado al pedido.');
+    else if (d.estado === 'ESPERANDO') alert('✏️ Número corregido a ' + d.numero + '. ' + (d.motivo ? d.motivo + '.' : 'Todavía no está en el banco: apenas llegue se amarra solo.'));
+    else alert('✏️ Número corregido a ' + d.numero + ', pero no se pudo amarrar solo: ' + (d.motivo || 'revisar') + '.');
+  } catch (e) { alert('No se pudo corregir el número: ' + (e.message || e)); return; }
+  try { await pintarDocsPedido(pedidoId); } catch (e) {}
+  try { if (typeof cargar === 'function') await cargar(); } catch (e) {}
+  try { if (typeof cargarPedidos === 'function') { pedidosCargados = false; await cargarPedidos(); } } catch (e) {}
 }
