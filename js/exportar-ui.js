@@ -19,10 +19,34 @@ EXPORTAR.defs.facturas = { nombre: 'facturas', hoja: 'Facturas', columnas: [
   { t: 'Marca', v: (f) => expMarca(f.marca_id) }, { t: 'Sede', v: (f) => expSede(f.sede_id) }, { t: 'N° ingreso ERP', v: (f) => f.num_ingreso }, { t: 'Fecha ingreso', v: (f) => (f.fecha_ingreso && f.fecha_ingreso !== 'null' ? f.fecha_ingreso : null) },
   { t: 'Recibido por', v: (f) => f.recibido_por }, { t: 'Pedido amarrado', v: (f) => f.pedido_num }, { t: 'CUFE', v: (f) => f.cufe } ] };
 
+// (03/12/2026) «necesito poder descargar esta informacion en Excel, con el estado, numero de factura, proveedor, sede etc»:
+// ademas del estado del pedido, el ESTADO QUE SE VE en la lista (esperando la factura, foto con novedad, amarrada...), el numero de la
+// factura amarrada o el de la foto que subio la sede, los dias sin factura, la hora de recepcion y la direccion de la sede.
+const EXP_ESTADO_VISTA = { sin_factura: 'Pendiente (sin factura ni foto)', esperando: 'Esperando la factura (foto subida)', novedad: 'Foto con novedad',
+  amarrado: 'Con factura amarrada (falta ERP)', facturado: 'Facturado', anulado: 'Anulado' };
+const expFoto = (p) => (typeof FF !== 'undefined' && FF.porPedido ? FF.porPedido[p.id] : null) || null;
+const expSedeFila = (id) => (typeof sedes !== 'undefined' ? sedes : []).find((x) => x.id === id) || null;
+const expDiasSinFactura = (p) => {
+  if (p.estado !== 'pendiente' || p.factura_cufe || typeof PedidosAtrasados === 'undefined') return null;
+  try { return PedidosAtrasados.diasSinFactura(p, PedidosAtrasados.hoyCo()); } catch (e) { return null; }
+};
+const expNumFactura = (p) => {
+  if (p.numero_factura) return p.numero_factura;
+  if (p.factura_cufe) { try { if (typeof numFacturaDe === 'function') return numFacturaDe(p) || null; } catch (e) {} }
+  return null;
+};
 EXPORTAR.defs.pedidos = { nombre: 'pedidos', hoja: 'Pedidos', columnas: [
   { t: 'N° pedido', v: (p) => p.numero }, { t: 'Fecha', v: (p) => p.fecha }, { t: 'Fecha entrega', v: (p) => p.fecha_entrega }, { t: 'Fecha recibido', v: (p) => p.fecha_recibido || '' }, { t: 'Marca', v: (p) => expMarca(p.marca_id) }, { t: 'Sede', v: (p) => p.sede_texto || expSede(p.sede_id) },
-  { t: 'Proveedor', v: (p) => p.proveedor_texto || p.proveedor }, { t: 'NIT proveedor', v: (p) => p.nit_proveedor }, { t: 'Tipo', v: (p) => p.tipo }, { t: 'Estado', v: (p) => (p.estado === 'facturado' ? 'Facturado' : p.estado === 'pendiente' ? 'Pendiente' : p.estado) },
-  { t: 'N° factura', v: (p) => p.numero_factura }, { t: 'Pedido ERP', v: (p) => p.pedido_erp }, { t: 'Forma de pago', v: (p) => p.forma_pago }, { t: 'Total', v: (p) => expNum(p.total) },
+  { t: 'Dirección sede', v: (p) => (expSedeFila(p.sede_id) || {}).direccion || null },
+  { t: 'Proveedor', v: (p) => p.proveedor_texto || p.proveedor }, { t: 'NIT proveedor', v: (p) => p.nit_proveedor }, { t: 'Tipo', v: (p) => p.tipo }, { t: 'Estado', v: (p) => (p.estado === 'facturado' ? 'Facturado' : p.estado === 'pendiente' ? 'Pendiente' : p.estado === 'anulado' ? 'Anulado' : p.estado) },
+  { t: 'Estado detalle', v: (p) => { try { return typeof estadoVistaPedido === 'function' ? EXP_ESTADO_VISTA[estadoVistaPedido(p)] || null : null; } catch (e) { return null; } } },
+  { t: 'N° factura', v: (p) => expNumFactura(p) },
+  { t: 'N° factura en la foto (sede)', v: (p) => { const x = expFoto(p); return x && x.numero && x.numero !== 'SN' ? x.numero : null; } },
+  { t: 'Novedad de la foto', v: (p) => { const x = expFoto(p); return x && x.estado === 'NOVEDAD' ? x.motivo || 'con novedad' : null; } },
+  { t: 'Días sin factura', v: (p) => expDiasSinFactura(p) },
+  { t: 'Atrasado', v: (p) => { if (typeof PedidosAtrasados === 'undefined') return null; try { return PedidosAtrasados.esAtrasado(p, PedidosAtrasados.hoyCo()) ? 'Sí' : 'No'; } catch (e) { return null; } } },
+  { t: 'Recibe mercancía desde', v: (p) => (p.hora_recepcion && typeof EnvioPedido !== 'undefined' && EnvioPedido.horaTexto ? EnvioPedido.horaTexto(p.hora_recepcion) : p.hora_recepcion || null) },
+  { t: 'Pedido ERP', v: (p) => p.pedido_erp }, { t: 'Forma de pago', v: (p) => p.forma_pago }, { t: 'Total', v: (p) => expNum(p.total) },
   { t: 'Responsable', v: (p) => p.responsable }, { t: 'Observación', v: (p) => p.observacion || p.observacion_pedido }, { t: 'N° nota crédito', v: (p) => p.numero_nota_credito }, { t: 'Creado', v: (p) => (p.created_at ? String(p.created_at).slice(0, 16).replace('T', ' ') : null) } ] };
 
 // Detalle de los pedidos que se ven: UNA FILA POR ARTICULO (se leen las lineas de esos pedidos de a tandas)
