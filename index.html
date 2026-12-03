@@ -2368,14 +2368,17 @@ async function ordenCompra(id, opciones){
 }
 async function ponerErp(id){
   const p=pedidos.find(x=>x.id===id)||{};
-  const v=prompt("Nº del pedido en el ERP (ej: FCRC3193)\nPedido "+(p.numero||"")+" · "+(p.proveedor_texto||""), p.pedido_erp||"");
+  // (03/12/2026) «habilita la opcion de poner la FC de Hiopos asi no tenga amarrada la factura de la DIAN»: boton en el recuadro verde del pedido
+  let v=prompt("FC de Hiopos / Nº del pedido en el ERP (ej: FCRC5333 o FCRC / 5333)\nPedido "+(p.numero||"")+" · "+(p.proveedor_texto||"")+(p.factura_cufe?"":"\n\n(La factura de la DIAN todavía no está amarrada: con la FC puesta, el agente ya no lo vuelve a ingresar.)"), p.pedido_erp||"");
   if(v===null) return;
   if(!PedidoErp.vacio(v)&&!PedidoErp.valido(v)){ alert(PedidoErp.AYUDA); return; }   // (13/10/2026) incidente PED-0493
-  const {error}=await SB.from("pedidos").update({pedido_erp:v.trim()||null}).eq("id",id);
+  v=v.trim().toUpperCase();   // (03/12/2026) como sale en Hiopos (FCRC5333)
+  const {error}=await SB.from("pedidos").update({pedido_erp:v||null}).eq("id",id);
   if(error){alert("No se pudo guardar: "+error.message);return;}
   await SB.from("historial").insert({accion:"Nº pedido ERP",detalle:v.trim(),usuario:usuario.id}).then(()=>{},()=>{});
   const i=pedidos.findIndex(x=>x.id===id); if(i>=0) pedidos[i].pedido_erp=v.trim()||null;
   pintarPedidos();
+  try{ if(typeof abrirPedido==="function") await abrirPedido(id); }catch(e){}   // (03/12/2026) se vuelve a abrir el pedido para ver el numero puesto
 }
 let amModo=null, amId=null, amDatos=[], amLineas={};
 // (09/10/2026) centros de costo por marca (tabla centro_costo_serie). Si no carga, la base igual lo exige al amarrar.
@@ -2721,7 +2724,8 @@ async function abrirPedido(id){
   c.innerHTML=`
    <div class="ped-det" style="padding:0 16px 16px">
      <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:12px;padding:12px 16px;margin-bottom:14px">
-       <div class="mut" style="font-weight:700;color:#166534">📋 NÚMERO DE PEDIDO (SISTEMA)</div>
+       <div class="row" style="align-items:center;gap:10px;margin:0"><div class="mut" style="font-weight:700;color:#166534;flex:1">📋 NÚMERO DE PEDIDO (SISTEMA)</div>
+         ${p.estado!=="anulado"&&perfil&&(perfil.rol==="admin"||perfil.rol==="pagos")?`<button class="s" style="padding:4px 12px" title="Escribe la FC de Hiopos (ej. FCRC5333) aunque la factura de la DIAN todavía no esté amarrada" onclick="ponerErp(${p.id})">✏️ ${p.pedido_erp?"Cambiar FC de Hiopos":"Poner FC de Hiopos"}</button>`:""}</div>
        <div style="font-size:22px;font-weight:800;color:#166534;letter-spacing:.5px">${p.pedido_erp||"—"}</div>
      </div>
      <div class="row" style="align-items:flex-start;gap:26px">
