@@ -262,15 +262,25 @@ async function ffCorregirNumero(id, pedidoId, actual) {
   if (nuevo == null) return;
   const limpio = String(nuevo).toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!limpio || limpio === actual) return;
+  let lanzar = false;
   try {
     const r = await SB.rpc('factura_foto_corregir_numero', { p_id: id, p_numero: limpio });
     if (r.error) throw r.error;
     const d = r.data || {};
-    if (d.estado === 'AMARRADA') alert('✅ Número corregido a ' + d.numero + '. Encontré el documento ' + (d.documento || d.numero) + ' en el banco y quedó amarrado al pedido.');
+    if (d.estado === 'AMARRADA') {
+      // (03/12/2026) «al corregir el numero de factura deberia dejarme lanzar el Agente»: si quedo amarrada la FACTURA, se ofrece la orden
+      // solo para este pedido (la misma de «🤖 Ingresar solo este»). Las notas credito no se ingresan solas, asi que ahi solo se avisa.
+      const msg = '✅ Número corregido a ' + d.numero + '. Encontré el documento ' + (d.documento || d.numero) + ' en el banco y quedó amarrado al pedido.';
+      const puedeLanzar = typeof can !== 'function' ? (perfil && perfil.rol === 'admin') : can('ingresos.iniciar');
+      if ((d.tipo || 'factura') === 'factura' && typeof ingresarSoloPedido === 'function' && puedeLanzar) {
+        if (confirm(msg + '\n\n🤖 ¿Lanzar el agente ahora para ingresar SOLO este pedido al ERP?')) lanzar = true;
+      } else alert(msg);
+    }
     else if (d.estado === 'ESPERANDO') alert('✏️ Número corregido a ' + d.numero + '. ' + (d.motivo ? d.motivo + '.' : 'Todavía no está en el banco: apenas llegue se amarra solo.'));
     else alert('✏️ Número corregido a ' + d.numero + ', pero no se pudo amarrar solo: ' + (d.motivo || 'revisar') + '.');
   } catch (e) { alert('No se pudo corregir el número: ' + (e.message || e)); return; }
   try { await pintarDocsPedido(pedidoId); } catch (e) {}
   try { if (typeof cargar === 'function') await cargar(); } catch (e) {}
   try { if (typeof cargarPedidos === 'function') { pedidosCargados = false; await cargarPedidos(); } } catch (e) {}
+  if (lanzar) { try { await ingresarSoloPedido(pedidoId, true); } catch (e) { alert('No se pudo pedir la orden al agente: ' + (e.message || e)); } }
 }
