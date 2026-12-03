@@ -3258,6 +3258,7 @@ function pintarEstadoOrden(){
     ${IngresoPanel.bloqueProgreso(o,{puede:(typeof can==="function"&&can("ingresos.iniciar"))})}
     <div class="row" style="margin-top:10px">
       ${conProblema?`<button class="p" onclick="relanzar()">🔁 Relanzar este ingreso</button>`:""}
+      ${o.progreso&&typeof excelPendientesOrden==="function"?`<button class="s" title="Descarga en Excel los pedidos que el agente no terminó (con error o pendientes) y todo lo que sigue por ingresar" onclick="excelPendientesOrden(${Number(o.id)})">⬇ Excel de los pendientes</button>`:""}
       ${acabada?`<button class="s" onclick="enviarResumen()">📧 Mandar el resumen al correo</button>
       <button class="s" onclick="ocultarOrden()">🧹 Ocultar</button>`:""}
     </div></div>`;
