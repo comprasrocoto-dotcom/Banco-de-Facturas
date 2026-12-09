@@ -1426,9 +1426,26 @@ async function cargarAgente(forzar){
     await cargarUnidadesAg();
     await cargarNombresDecidir();
     await cargarProveedoresPorDecidir();
+    await agCargarMarcasPedidos();
   }catch(e){ ag.error=e.message; }
   ag.cargando=false; if(adminVista==="agente") pintarAdmin();
 }
+// (09/12/2026) «en el listado de cosas que el agente debe aprender me salga solo Rocoto y Arrebatao»: la vista por marcas (VISTA_MARCAS)
+// tambien aplica a la pestaña Agente. Se busca la marca/sede del pedido de cada fila (por su numero); lo que no tiene pedido se sigue viendo.
+async function agCargarMarcasPedidos(){
+  ag.pedMarca=new Map();
+  if(typeof VISTA_MARCAS==="undefined"||!VISTA_MARCAS) return;
+  try{
+    const nums=[...new Set([].concat(ag.rev,ag.eventos,ag.avisos,ag.correos,ag.productos||[],ag.proveedoresRev||[]).map(x=>x&&x.pedido_numero).filter(Boolean))];
+    for(let i=0;i<nums.length;i+=150){
+      const {data}=await SB.from("pedidos").select("numero,marca_id,sede_id").in("numero",nums.slice(i,i+150));
+      (data||[]).forEach(p=>ag.pedMarca.set(p.numero,p));
+    }
+  }catch(e){ /* sin marcas: se ve todo, como antes */ }
+}
+function agMarcaOk(x){ if(typeof VISTA_MARCAS==="undefined"||!VISTA_MARCAS||!x) return true;
+  if(x.marca_id!=null&&!x.pedido_numero) return marcaVisible(x.marca_id);
+  const p=x.pedido_numero&&ag.pedMarca?ag.pedMarca.get(x.pedido_numero):null; return p?marcaVisibleDePedido(p):true; }
 // Las unidades salen de la base (unidad_catalogo); el administrador ademas ve "Crear unidad nueva…". Ver js/unidad-nueva.js
 const optsUnidadAg=sel=>UnidadNueva.opcionesHtml(ag.unidades,sel,{crear:!!(perfil&&perfil.rol==="admin")});
 function partesClaveAg(k){ const p=String(k||"").split("|"); return {prov:p[0]||"",producto:p[1]||"",pres:(p[2]&&p[2]!=="-")?p[2]:null}; }
@@ -1459,7 +1476,7 @@ function agCorregirEv(i){ const e=ag.eventos[i]; if(!e) return; const d=e.detall
 async function agQuitarEv(i){ const e=ag.eventos[i]; if(!e) return;
   await agOcultarEventos(DecisionesAgente.idsDeClave(ag.eventos,e.clave)); await cargarAgente(true); }
 async function agQuitarTodasEv(){
-  const v=DecisionesAgente.visibles(ag.eventos,ag.validaciones); if(!v.length) return;
+  const v=DecisionesAgente.visibles(ag.eventos,ag.validaciones).filter(({e})=>agMarcaOk(e)); if(!v.length) return;   // (09/12/2026) solo las marcas que se ven
   if(!confirm("¿Quitar de la lista las "+v.length+" decisiones que se ven? No cambia ninguna regla ni corrección; solo dejan de mostrarse.")) return;
   await agOcultarEventos([].concat(...v.map(x=>DecisionesAgente.idsDeClave(ag.eventos,x.e.clave)))); await cargarAgente(true); }
 function agConfirmarRegla(i){ const r=ag.reglas[i]; if(!r) return;
@@ -1473,7 +1490,7 @@ async function agAvisoResolver(id){
   await cargarAgente(true);
 }
 async function agAvisosResolverTodos(){
-  const v=AgenteAvisos.pendientes(ag.avisos); if(!v.length) return;
+  const v=AgenteAvisos.pendientes(ag.avisos).filter(agMarcaOk); if(!v.length) return;   // (09/12/2026) solo las marcas que se ven
   if(!confirm("¿Marcar como vistos los "+v.length+" avisos que se ven? No cambia nada del pedido ni de la factura.")) return;
   const {error}=await SB.rpc("agente_aviso_resolver",{p_ids:v.map(a=>a.id),p_usuario:(perfil&&perfil.nombre)||(usuario&&usuario.email)||"admin"});
   if(error){ alert("No se pudo marcar: "+error.message); return; }
@@ -1499,7 +1516,7 @@ function pintarAgente(c,q){
   if(ag.error) h+=`<div class="card" style="border-color:#b45309">⚠️ No pude leer todo: ${escAg(ag.error)} <button onclick="cargarAgente(true)">Reintentar</button></div>`;
   // 0) Avisos del agente: lo que le paso durante un ingreso y NO es "unidad" ni "nombre" sin decidir (esas tienen su propia lista mas abajo).
   //    Antes esto solo llegaba por correo; si a alguien se le pasaba, se perdia.
-  const avs=AgenteAvisos.pendientes(ag.avisos).map((a)=>({a,i:ag.avisos.indexOf(a)})).filter(({a})=>ok(a.motivo+" "+(a.detalle||"")+" "+(a.pedido_numero||""))&&filtraFechaAdmin(a));
+  const avs=AgenteAvisos.pendientes(ag.avisos).map((a)=>({a,i:ag.avisos.indexOf(a)})).filter(({a})=>ok(a.motivo+" "+(a.detalle||"")+" "+(a.pedido_numero||""))&&filtraFechaAdmin(a)&&agMarcaOk(a));
   h+=`<h3 style="margin:8px 0">Avisos del agente <span class="badge ${avs.length?"st-pool":"st-sellada"}">${avs.length}</span>${(EXPORTAR.actual.agente_avisos=avs.map(x=>x.a),"")} ${exportarBotones("agente_avisos")}${avs.length?`<button class="s" onclick="agAvisosResolverTodos()" title="Los marca como vistos; no cambia nada del pedido ni de la factura">Marcar todos vistos</button>`:""}</h3><div class="mut" style="margin-bottom:6px">Cosas que le pasaron al agente en un ingreso y no encajan en "Unidades" ni "Nombres por decidir": revisa si hay que ajustar algo (un dato, una cuenta del ERP) o corregirlo a mano en el pedido/ERP.</div>`;
   h+=avs.length?avs.map(({a,i})=>`<div class="card" style="margin:6px 0"><div class="row">
       <div style="flex:3"><div class="emisor">${escAg(a.motivo)}</div>
@@ -1508,7 +1525,7 @@ function pintarAgente(c,q){
       <button class="s" onclick="agAvisoResolver(${a.id})" title="Lo marca visto; no cambia nada del pedido ni de la factura">Marcar visto</button>
     </div></div>`).join(""):'<div class="vacio">Sin avisos pendientes. ✅</div>';
   // 1) Pendientes: el agente NO inventó la unidad y espera que una persona decida
-  const rev=ag.rev.map((r,i)=>({r,i})).filter(({r})=>ok(r.descripcion_original+" "+r.proveedor_nombre)&&filtraFechaAdmin(r));
+  const rev=ag.rev.map((r,i)=>({r,i})).filter(({r})=>ok(r.descripcion_original+" "+r.proveedor_nombre)&&filtraFechaAdmin(r)&&agMarcaOk(r));
   h+=`<h3 style="margin:8px 0">Unidades por decidir <span class="badge st-pool">${rev.length}</span>${(EXPORTAR.actual.agente_pend=rev.map(x=>x.r),"")} ${exportarBotones("agente_pend")}</h3><div class="mut" style="margin-bottom:6px">El agente no inventa la unidad: si no está seguro, la línea NO se anexa y queda aquí.</div>`;
   h+=rev.length?rev.map(({r,i})=>`<div class="card" style="margin:6px 0"><div class="row">
       <div style="flex:3"><div class="emisor">${escAg(r.descripcion_original)}</div>
@@ -1519,7 +1536,7 @@ function pintarAgente(c,q){
       ${esAdmin?`<button class="p" title="Queda como regla firme (confianza alta)" onclick="agDecidirRev(${i},true)">Decidir y confirmar</button>`:""}
     </div></div>`).join(""):'<div class="vacio">Nada pendiente. ✅</div>';
   // 1a-bis) Nombres por decidir: el texto de la factura no se parecia a ninguna linea del pedido (por proveedor; homologacion de nombres)
-  const pnd=(ag.productos||[]).map((r,i)=>({r,i})).filter(({r})=>ok(r.texto_factura+" "+(r.proveedor_nombre||""))&&filtraFechaAdmin(r));
+  const pnd=(ag.productos||[]).map((r,i)=>({r,i})).filter(({r})=>ok(r.texto_factura+" "+(r.proveedor_nombre||""))&&filtraFechaAdmin(r)&&agMarcaOk(r));
   h+=`<h3 style="margin:18px 0 8px">Nombres por decidir <span class="badge st-pool">${pnd.length}</span>${(EXPORTAR.actual.agente_nombres=pnd.map(x=>x.r),"")} ${exportarBotones("agente_nombres")}</h3><div class="mut" style="margin-bottom:6px">El agente no inventa el nombre: si el texto de la factura no se parece a ninguna línea del pedido, queda aquí. Elige (o escribe) a qué nombre EXACTO del pedido/ERP corresponde — queda aprendido para ese proveedor (y de paso la presentación: el nombre ya dice si son 2 KILOS o UNDX2270). Si de verdad es otro insumo, dale "No es lo mismo".<br><b>Reglas por marca:</b> en «Aplica a» elige si vale solo para la marca de ese pedido o para todas. Si en esa marca se ingresa en otra unidad (ej. Arrebatao porciona el atún: 1 «ATUN POR 130 GRAMOS» = 0,13 KILO del proveedor), escribe la equivalencia: el agente convierte solo si da EXACTO lo pedido; si no, lo deja en «Documentos con novedad».</div><datalist id="agUnidadesProv"><option value="KILO"><option value="GRAMO"><option value="LIBRA"><option value="LITRO"><option value="UNIDAD"><option value="CAJA"><option value="PAQUETE"></datalist>`;
   h+=pnd.length?pnd.map(({r,i})=>`<div class="card" style="margin:6px 0"><div class="row">
       <div style="flex:3"><div class="emisor">${escAg(r.texto_factura)}</div>
@@ -1534,7 +1551,7 @@ function pintarAgente(c,q){
       <button class="d" onclick="agProductoDescartar(${i})">No es lo mismo</button>
     </div></div>`).join(""):'<div class="vacio">Nada pendiente. ✅</div>';
   // 1a-tris) Proveedores por decidir: el bot de pedidos no encontro este proveedor en el ERP al montar un pedido
-  const pvd=(ag.proveedoresRev||[]).map((r,i)=>({r,i})).filter(({r})=>ok(r.proveedor_texto+" "+(r.pedido_numero||""))&&filtraFechaAdmin(r));
+  const pvd=(ag.proveedoresRev||[]).map((r,i)=>({r,i})).filter(({r})=>ok(r.proveedor_texto+" "+(r.pedido_numero||""))&&filtraFechaAdmin(r)&&agMarcaOk(r));
   h+=`<h3 style="margin:18px 0 8px">Proveedores por decidir <span class="badge st-pool">${pvd.length}</span>${(EXPORTAR.actual.agente_proveedores=pvd.map(x=>x.r),"")} ${exportarBotones("agente_proveedores")}</h3><div class="mut" style="margin-bottom:6px">El agente no adivina el proveedor: si el nombre del pedido no coincide con el que usa el ERP, queda aquí. Elige (o escribe) el nombre EXACTO que muestra el ERP — queda aprendido por NIT y no se vuelve a preguntar. Si el proveedor de verdad no existe en el ERP, dale "No existe en el ERP".</div>`;
   h+=pvd.length?pvd.map(({r,i})=>`<div class="card" style="margin:6px 0"><div class="row">
       <div style="flex:3"><div class="emisor">${escAg(r.proveedor_texto)}</div>
@@ -1548,7 +1565,7 @@ function pintarAgente(c,q){
     </div></div>`).join(""):'<div class="vacio">Nada pendiente. ✅</div>';
   // 1b) Correos del agente: por defecto solo lo que AUN NO esta enviado (pendiente/enviando/error/agotado); los ya enviados
   // no aportan a diario y quedan en el Historial (se recuerda en este navegador si se dejo abierto).
-  const corTodos=ag.correos.map((m,i)=>({m,i})).filter(({m})=>ok(m.asunto+" "+m.destinatario+" "+(m.pedido_numero||""))&&filtraFechaAdmin(m));
+  const corTodos=ag.correos.map((m,i)=>({m,i})).filter(({m})=>ok(m.asunto+" "+m.destinatario+" "+(m.pedido_numero||""))&&filtraFechaAdmin(m)&&agMarcaOk(m));
   const malos=corTodos.filter(({m})=>m.estado==="error"||m.estado==="agotado").length;
   const cor=agCorreosHistorial?corTodos:corTodos.filter(({m})=>m.estado!=="enviado");
   h+=`<h3 style="margin:18px 0 8px">Correos del agente <span class="badge ${malos?"st-pool":"st-sellada"}">${malos?malos+" con problema":"todo enviado"}</span> <button class="s" onclick="agToggleCorreosHistorial()">${agCorreosHistorial?"Ocultar":"Ver historial ("+corTodos.length+")"}</button></h3><div class="mut" style="margin-bottom:6px">Si un correo falla se reintenta solo (a los 2 min, 10 min, 30 min y 2 h). Después de 5 intentos queda “agotado” y lo puedes reintentar aquí.</div>`;
@@ -1562,7 +1579,7 @@ function pintarAgente(c,q){
       ${(m.estado==="error"||m.estado==="agotado")?`<button onclick="agReintentarCorreo(${i})">Reintentar ahora</button>`:""}
     </div></div>`;}).join(""):(corTodos.length?'<div class="vacio">Sin pendientes: todos los correos ya se enviaron. ✅</div>':'<div class="vacio">Todavía no hay correos registrados en la cola.</div>');
   // 1c) Descargas de la DIAN: facturas que el robot baja de la DIAN y sube al banco
-  const dn=ag.dian.map((m,i)=>({m,i})).filter(({m})=>ok((m.documento||"")+" "+(m.emisor||"")+" "+(m.nit_emisor||""))&&filtraFechaAdmin(m));
+  const dn=ag.dian.map((m,i)=>({m,i})).filter(({m})=>ok((m.documento||"")+" "+(m.emisor||"")+" "+(m.nit_emisor||""))&&filtraFechaAdmin(m)&&agMarcaOk(m));
   const dMalas=dn.filter(({m})=>m.estado==="error").length, dEnCurso=dn.filter(({m})=>m.estado!=="subida"&&m.estado!=="error").length;
   h+=`<h3 style="margin:18px 0 8px">Descargas de la DIAN <span class="badge ${dMalas?"st-pool":(dEnCurso?"st-asignada":"st-sellada")}">${dMalas?dMalas+" con problema":(dEnCurso?dEnCurso+" esperando el PDF":"todo al día")}</span> <button class="s" onclick="agToggleDian()">${agDianAbierto?"Ocultar":"Mostrar"}</button></h3>`;
   if(agDianAbierto){
@@ -1578,7 +1595,7 @@ function pintarAgente(c,q){
       </div></div>`;}).join(""):'<div class="vacio">Todavía no has pedido ninguna descarga.</div>';
   }
   // 2) Lo que decidió el agente (para corregirlo si se equivocó)
-  const evs=DecisionesAgente.visibles(ag.eventos,ag.validaciones).filter(({e})=>ok(((e.detalle||{}).descripcion||"")+" "+((e.detalle||{}).proveedor||""))&&filtraFechaAdmin(e));
+  const evs=DecisionesAgente.visibles(ag.eventos,ag.validaciones).filter(({e})=>ok(((e.detalle||{}).descripcion||"")+" "+((e.detalle||{}).proveedor||""))&&filtraFechaAdmin(e)&&agMarcaOk(e));
   h+=`<h3 style="margin:18px 0 8px">Decisiones recientes del agente <span class="badge">${evs.length}</span> ${evs.length?'<button class="s" onclick="agQuitarTodasEv()" title="Las saca de esta lista; no cambia ninguna regla">Quitar todas</button>':""}</h3><div class="mut" style="margin-bottom:6px">Corrige la unidad si se equivocó, o pulsa Quitar si está bien: en los dos casos sale de la lista.</div>`;
   h+=evs.length?evs.map(({e,i})=>{const d=e.detalle||{}; return `<div class="card" style="margin:6px 0"><div class="row">
       <div style="flex:3"><div class="emisor">${escAg(d.descripcion||e.clave)}</div>
