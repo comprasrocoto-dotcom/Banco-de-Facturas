@@ -100,6 +100,13 @@ tr:hover td{background:#f1f5f9}
 .np-hora label{color:#78350f;margin:0}
 .np-hora select{max-width:260px;margin:0;border-color:#fbbf24;background:#fff;font-weight:600}
 .np-hora .np-hora-ayuda{flex-basis:100%;color:#92400e;font-size:12.5px}
+/* (10/12/2026) «pon esto de un color que resalte»: filtro de Estado de Pedidos (ambar; morado cuando hay un estado elegido) */
+.fest{display:inline-flex;align-items:center;gap:8px;background:#fffbeb;border:1px solid #fcd34d;border-left:4px solid #f59e0b;border-radius:10px;padding:4px 6px 4px 10px;transition:background .2s,border-color .2s}
+.fest>span{color:#92400e;font-weight:700}
+.fest select{border-color:#fbbf24;background:#fff;font-weight:600;color:#78350f}
+.fest.on{background:#f5f3ff;border-color:#c4b5fd;border-left-color:#7c3aed}
+.fest.on>span{color:#5b21b6}
+.fest.on select{border-color:#a78bfa;color:#4c1d95}
 .np-hora.ok{background:#f0fdf4;border-color:#86efac;border-left-color:#16a34a}
 .np-hora.ok label,.np-hora.ok .np-hora-ayuda{color:#166534}
 .np-hora.ok select{border-color:#4ade80}
@@ -360,7 +367,7 @@ tr:hover td{background:#f1f5f9}
         <input type="date" id="fped_desde" style="width:auto;margin:0" onchange="pintarPedidos()">
         <span class="mut">→</span>
         <input type="date" id="fped_hasta" style="width:auto;margin:0" onchange="pintarPedidos()">
-        <span class="mut">Estado:</span>
+        <span class="fest" id="fped_estado_caja"><span>🔎 Estado:</span>
         <select id="fped_estado" style="width:auto;margin:0" onchange="pintarPedidos()" title="Filtra por el estado que se ve en cada pedido (busca en todos los pedidos, no solo en la pestaña)">
           <option value="">Todos los estados</option>
           <option value="sin_factura">⏳ Pendiente (sin factura ni foto)</option>
@@ -370,7 +377,7 @@ tr:hover td{background:#f1f5f9}
           <option value="atrasado">⏰ Atrasados (días sin factura)</option>
           <option value="facturado">✓ Facturado</option>
           <option value="anulado">✕ Anulado</option>
-        </select>
+        </select></span>
         <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';if($('fped_estado'))$('fped_estado').value='';pintarPedidos()">limpiar</button>
         <input id="qp" placeholder="🔎 N° de orden, proveedor o factura" style="width:260px;margin:0" oninput="pintarPedidos()">
         <span data-exp="pedidos" title="Baja en Excel los pedidos que ves (con el estado, la factura, la sede, los días sin factura...)"></span>
@@ -2198,6 +2205,7 @@ function estadoVistaPedido(p){
 function pintarPedidos(){
   const q=($("qp").value||"").trim().toLowerCase();
   const fEst=($("fped_estado")&&$("fped_estado").value)||"";
+  { const cj=$("fped_estado_caja"); if(cj) cj.classList.toggle("on",!!fEst); }   // (10/12/2026) se resalta mas cuando hay un estado elegido
   const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
   // con un estado elegido se busca en TODOS los pedidos (no solo en la pestaña), si no la pestaña dejaria la lista vacia (ej. «Facturado» en Pendientes)
   let l=fEst ? pedidos.slice() : pedidos.filter(p=>pedVista=="todos"||p.estado===pedVista);
