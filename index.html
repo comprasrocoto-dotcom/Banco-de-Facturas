@@ -378,9 +378,14 @@ tr:hover td{background:#f1f5f9}
           <option value="facturado">✓ Facturado</option>
           <option value="anulado">✕ Anulado</option>
         </select></span>
-        <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';if($('fped_estado'))$('fped_estado').value='';pintarPedidos()">limpiar</button>
+        <span class="fest" id="fped_prov_caja"><span>🏭 Proveedor:</span>
+        <select id="fped_prov" style="width:auto;max-width:280px;margin:0" onchange="pintarPedidos()" title="Muestra solo los pedidos de este proveedor (la lista sale de los pedidos que se ven con los demás filtros)">
+          <option value="">Todos los proveedores</option>
+        </select></span>
+        <button class="mut" style="padding:4px 10px" onclick="$('fped_desde').value='';$('fped_hasta').value='';if($('fped_estado'))$('fped_estado').value='';if($('fped_prov'))$('fped_prov').value='';pintarPedidos()">limpiar</button>
         <input id="qp" placeholder="🔎 N° de orden, proveedor o factura" style="width:260px;margin:0" oninput="pintarPedidos()">
         <span data-exp="pedidos" title="Baja en Excel los pedidos que ves (con el estado, la factura, la sede, los días sin factura...)"></span>
+        <button class="s" style="margin:0" title="Baja en PDF la lista de pedidos tal como la ves (con los filtros de sede, estado, fecha y búsqueda)" onclick="pedidosPdf()">⬇ PDF</button>
       </div>
       <div id="alertaAtrasados" style="display:none;margin-bottom:10px"></div>
       <div id="estadoOrden" style="display:none;margin-bottom:10px"></div>
@@ -2202,6 +2207,56 @@ function estadoVistaPedido(p){
   if(p.factura_cufe) return "amarrado";
   return "sin_factura";
 }
+// (10/12/2026) «dame la opcion de descargar en PDF, pero tal cual la informacion de la foto»: la lista de pedidos que se ve
+// (mismos filtros que la pantalla: sede, pestaña, estado, fechas, busqueda) en un PDF horizontal. Solo lee, no cambia nada.
+function pedidosPdf(){
+  const l=(EXPORTAR.actual&&EXPORTAR.actual.pedidos)||[];
+  if(!l.length){ alert("No hay pedidos en la lista para bajar."); return; }
+  try{
+    const {jsPDF}=window.jspdf||{}; if(!jsPDF) throw new Error("no cargó el generador de PDF (recarga la página)");
+    const limpio=t=>String(t==null?"":t).replace(/[^\x20-\x7E\u00A0-\u00FF]/g,"").replace(/\s+/g," ").trim();
+    const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
+    const estTxt=p=>{ const v=estadoVistaPedido(p), x=(typeof FF!=="undefined"&&FF.porPedido)?FF.porPedido[p.id]:null;
+      return v==="anulado"?"Anulado":v==="facturado"?"Facturado":v==="novedad"?"Pendiente · foto con novedad"+(x&&x.numero?" ("+x.numero+")":"")
+        :v==="esperando"?"Pendiente · esperando factura"+(x&&x.numero?" ("+x.numero+")":""):v==="amarrado"?"Pendiente · factura amarrada (falta ERP)":"Pendiente · sin factura ni foto"; };
+    // (10/12/2026) «quitale estos dos campos (Factura y Sin factura), y ponle cuantos dias lleva montado el pedido»: dias desde la fecha del pedido hasta hoy
+    const hoyTxt=new Date(Date.now()-5*3600000).toISOString().slice(0,10);
+    const diasMontado=p=>{ if(!p.fecha) return ""; const d=Math.round((Date.parse(hoyTxt+"T00:00:00Z")-Date.parse(String(p.fecha).slice(0,10)+"T00:00:00Z"))/86400000);
+      return isNaN(d)?"":(d<=0?"hoy":d===1?"1 día":d+" días"); };
+    const filas=l.map(p=>[p.numero||"", limpio(p.proveedor_texto||p.proveedor||"—"), limpio(p.sede_texto||"—"), limpio(fch(p.fecha)), limpio(estTxt(p)),
+        p.pedido_erp?limpio(p.pedido_erp):"", diasMontado(p)]);
+    const pdf=new jsPDF("l","mm","a4"), W=297, M=10;
+    const cols=[{t:"Pedido",w:22},{t:"Proveedor",w:70},{t:"Sede",w:46},{t:"Fecha",w:28},{t:"Estado",w:66},{t:"ERP",w:20},{t:"Días montado",w:W-2*M-252}];
+    const fSel=$("fped_estado"), sedeTxt=limpio((($("caja_fmSede")||{}).innerText||"").split("\n")[0])||"Todas las sedes";
+    const filtros=[ "Sede: "+sedeTxt,
+      fSel&&fSel.value?"Estado: "+limpio(fSel.options[fSel.selectedIndex].text):"Vista: "+({pendiente:"Pendientes",facturado:"Facturados",todos:"Todos"}[pedVista]||pedVista),
+      ($("fped_desde").value||$("fped_hasta").value)?"Fechas: "+($("fped_desde").value||"...")+" a "+($("fped_hasta").value||"..."):"",
+      ($("fped_prov")&&$("fped_prov").value)?"Proveedor: "+limpio($("fped_prov").value):"",
+      ($("qp").value||"").trim()?"Búsqueda: "+limpio($("qp").value):"", pedSoloAtrasados?"Solo atrasados":"" ].filter(Boolean).join("   ·   ");
+    const cuando=new Date().toLocaleString("es-CO",{timeZone:"America/Bogota",day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
+    let y=0,pag=0;
+    const encabezado=()=>{ pag++; if(pag>1) pdf.addPage();
+      pdf.setFillColor(15,118,110); pdf.rect(0,0,W,16,"F"); pdf.setTextColor(255); pdf.setFont("helvetica","bold"); pdf.setFontSize(13);
+      pdf.text("Pedidos ("+filas.length+")",M,10.5); pdf.setFontSize(9); pdf.setFont("helvetica","normal");
+      pdf.text("Banco de Facturas · "+cuando+" · página "+pag,W-M,10.5,{align:"right"});
+      pdf.setTextColor(71,85,105); pdf.setFontSize(8.5); pdf.text(pdf.splitTextToSize(filtros,W-2*M)[0]||"",M,21);
+      y=28; pdf.setFillColor(241,245,249); pdf.rect(M,y-4.5,W-2*M,6.5,"F"); pdf.setTextColor(30,41,59); pdf.setFont("helvetica","bold"); pdf.setFontSize(8.5);
+      let x=M; cols.forEach(c=>{ pdf.text(c.t,x+1.5,y); x+=c.w; }); y+=6; pdf.setFont("helvetica","normal"); };
+    encabezado();
+    for(const f of filas){
+      const ls=f.map((v,i)=>pdf.splitTextToSize(String(v||""),cols[i].w-3).slice(0,3));
+      const alto=Math.max(...ls.map(a=>a.length||1))*3.6+1.8;
+      if(y+alto>200) encabezado();
+      let x=M; pdf.setFontSize(8);
+      const dN=parseInt(f[6],10)||0;
+      ls.forEach((a,i)=>{ pdf.setFont("helvetica",(i===0||i===6)?"bold":"normal");
+        pdf.setTextColor(...(i===6&&dN>2&&!/Facturado|Anulado/.test(f[4])?[185,28,28]:i===4&&/Facturado/.test(a[0]||"")?[22,101,52]:i===4&&/novedad/.test(a.join(" "))?[146,64,14]:[30,41,59]));
+        pdf.text(a,x+1.5,y); x+=cols[i].w; });
+      y+=alto; pdf.setDrawColor(226,232,240); pdf.line(M,y-3,W-M,y-3);
+    }
+    pdf.save("pedidos_"+new Date(Date.now()-5*3600000).toISOString().slice(0,10)+".pdf");
+  }catch(e){ alert("No pude armar el PDF: "+e.message); }
+}
 function pintarPedidos(){
   const q=($("qp").value||"").trim().toLowerCase();
   const fEst=($("fped_estado")&&$("fped_estado").value)||"";
@@ -2227,6 +2282,14 @@ function pintarPedidos(){
       return true;
     });
   }
+  // (10/12/2026) «dame la opcion de filtrar tambien por proveedor»: las opciones salen de lo que se ve con los demas filtros
+  { const sp=$("fped_prov"); if(sp){ const nomP=p=>String(p.proveedor_texto||p.proveedor||"").trim()||"(sin proveedor)";
+      const cuenta=new Map(); l.forEach(p=>{ const k=nomP(p); cuenta.set(k,(cuenta.get(k)||0)+1); });
+      const act=sp.value; if(act&&!cuenta.has(act)) cuenta.set(act,0);
+      const ops=[...cuenta.entries()].sort((a,b)=>a[0].localeCompare(b[0],"es"));
+      sp.innerHTML='<option value="">Todos los proveedores ('+ops.length+')</option>'+ops.map(([k,n])=>'<option value="'+escAg(k)+'">'+escAg(k)+' ('+n+')</option>').join("");
+      sp.value=act; const cj=$("fped_prov_caja"); if(cj) cj.classList.toggle("on",!!act);
+      if(act) l=l.filter(p=>nomP(p)===act); } }
   if(q) l=l.filter(p=>((p.numero||"")+" "+(p.proveedor_texto||p.proveedor||"")+" "+(p.numero_factura||"")+" "+(p.pedido_erp||"")+" "+(p.sede_texto||"")).toLowerCase().includes(q));
   EXPORTAR.actual.pedidos=l;   // lo que se ve (con vista, filtros y búsqueda) es lo que baja en Excel/CSV
   const cont=$("listaped");
