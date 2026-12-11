@@ -3195,14 +3195,18 @@ async function cargarErroresIngreso(){
     ingresoDocs=r.data||[];
     // (25/10/2026) de que sede/marca es cada uno (se ve al lado del numero)
     const ids=ingresoDocs.map(d=>d.pedido_id).filter(Boolean);
-    if(ids.length){ const pq=await SB.from("pedidos").select("id,numero,proveedor_texto,sede_id,sede_texto,marca_id,fecha,factura_cufe,numero_factura").in("id",ids); const mp=new Map((pq.data||[]).map(p=>[p.id,p])); ingresoDocs.forEach(d=>{ d._ped=mp.get(d.pedido_id)||null; }); }
+    if(ids.length){ const pq=await SB.from("pedidos").select("id,numero,proveedor_texto,sede_id,sede_texto,marca_id,fecha,factura_cufe,numero_factura").in("id",ids); const mp=new Map((pq.data||[]).map(p=>[p.id,p])); ingresoDocs.forEach(d=>{ d._ped=mp.get(d.pedido_id)||null; });
+      // (11/12/2026) numero de la factura amarrada para mostrarlo en cada fila (si el pedido no lo guarda, se lee de facturas)
+      try{ const cf=[...new Set((pq.data||[]).filter(p=>p.factura_cufe&&!p.numero_factura).map(p=>p.factura_cufe))];
+        if(cf.length){ const fq=await SB.from("facturas").select("cufe,documento,prefijo,folio").in("cufe",cf.slice(0,300)); const mf=new Map((fq.data||[]).map(f=>[f.cufe,f.documento||((f.prefijo||"")+(f.folio||""))]));
+          (pq.data||[]).forEach(p=>{ if(p.factura_cufe&&!p.numero_factura&&mf.get(p.factura_cufe)) p._facNum=mf.get(p.factura_cufe); }); } }catch(e){} }
     // (03/12/2026) «quita tambien de aca todo lo de 123 wok»: la vista por marcas (VISTA_MARCAS) tambien aplica a «Documentos con novedad»
     if(typeof VISTA_MARCAS!=="undefined"&&VISTA_MARCAS) ingresoDocs=ingresoDocs.filter(d=>marcaVisibleDePedido(d._ped));
   }catch(e){ ingresoDocs=[]; }
   const sedeDeDoc=(d)=>{ const p=d._ped; if(!p||typeof IngresoElegir==="undefined") return ""; const sd=typeof sedes!=="undefined"?sedes:[]; const m=IngresoElegir.marcaDe(p,sd).nombre, s2=IngresoElegir.sedeDe(p,sd).nombre; return (m?m+" · ":"")+s2; };
   const hAv=await avisosUltimasCorridas();   // (28/10/2026) lo que el agente SALTO (no queda en la cola como error)
   novedadPintar=()=>{
-    const h=IngresoPanel.bloqueErrores(ingresoDocs,{puede:can("ingresos.iniciar"),admin:!!(perfil&&perfil.rol==="admin"),sedeDe:sedeDeDoc,filtroSede:novedadSedes,sedesAbierto:novedadSedesAbierto,actual:novedadPedidoActual(),buscar:novedadBuscar,textoDe:textoNovedadExtra});
+    const h=IngresoPanel.bloqueErrores(ingresoDocs,{puede:can("ingresos.iniciar"),admin:!!(perfil&&perfil.rol==="admin"),sedeDe:sedeDeDoc,facturaDe:d=>{ const p=d._ped; if(!p||!p.factura_cufe) return ""; const n=p.numero_factura||p._facNum||numFacturaDe(p)||""; const pv=String(p.proveedor_texto||"").trim(); return n?(n+(pv?" · "+pv:"")):""; },filtroSede:novedadSedes,sedesAbierto:novedadSedesAbierto,actual:novedadPedidoActual(),buscar:novedadBuscar,textoDe:textoNovedadExtra});
     // si el usuario esta escribiendo en el buscador, se conserva el cursor al repintar
     const activo=document.activeElement&&document.activeElement.id==="novBuscar";
     c.innerHTML=h+hAv; c.style.display=(h||hAv)?"block":"none";
