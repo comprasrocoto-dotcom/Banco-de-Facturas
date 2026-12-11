@@ -270,7 +270,7 @@ tr:hover td{background:#f1f5f9}
         <button class="chip"    id="v-mias"     onclick="setVista('mias')">Mías</button>
         <button class="chip"    id="v-selladas" onclick="setVista('selladas')">Selladas</button>
         <button class="chip"    id="v-hecho"    onclick="setVista('hecho')">✅ Proceso terminado</button>
-        <button class="chip"    id="v-nov"      onclick="setVista('nov')">Con novedad</button>
+        <!-- (10/12/2026) «ya elimina ese boton (Con novedad), deja solo la opcion en la cola»: lo que falla se maneja en la cola del agente -->
         <button class="chip"    id="v-envio"    style="display:none" onclick="setVista('envio')" title="Todo lo que tiene el proceso terminado y AÚN NO se ha enviado a contabilidad, sea de la fecha que sea">📤 Por enviar a contabilidad <b id="nEnvio"></b></button>
         <button class="chip"    id="v-enviadas" style="display:none" onclick="setVista('enviadas')" title="Lotes ya enviados a contabilidad (se pueden volver a bajar)">📦 Enviadas a contabilidad</button>
         <button class="chip"    id="v-servicios" onclick="setVista('servicios')" title="Facturas de proveedores marcados como de SERVICIOS (no son de insumo): apartadas, no borradas">🧾 Servicios <b id="nServicios"></b></button>
