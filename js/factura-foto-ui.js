@@ -27,7 +27,7 @@ function ffModal() {
     <div id="ffFotoVista" style="margin:6px 0"></div>
     <div id="ffQR" class="mut" style="margin:4px 0"></div>
     <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
-      <div><label style="font-weight:700">2. <span id="ffNumLbl">N° de la factura</span> <span id="ffNumReq" style="color:#b91c1c">*</span></label><input id="ffNumero" placeholder="Ej. FE38865" style="width:160px;margin:4px 0" autocomplete="off"></div>
+      <div><label style="font-weight:700">2. <span id="ffNumLbl">N° de la factura</span> <span id="ffNumReq" style="color:#b91c1c">*</span></label><input id="ffNumero" placeholder="Ej. FE38865" style="width:160px;margin:4px 0" autocomplete="off" oninput="ffNumeroCambio()"></div>
       <div><label style="font-weight:700">3. <span id="ffFechaLbl">Fecha Recibido</span> <span style="color:#b91c1c">*</span></label><input type="date" id="ffFecha" style="width:auto;margin:4px 0"></div>
     </div>
     <div><label style="font-weight:700">4. Recibido por <span style="color:#b91c1c">*</span></label><input id="ffRecibe" placeholder="Nombre de quien recibe" style="margin:4px 0" autocomplete="off"></div>
@@ -38,6 +38,7 @@ function ffModal() {
       <textarea id="ffNovTexto" placeholder="Cuenta qué pasó: producto, cantidad y motivo (ej. devolví 2 cajas de Coca-Cola por golpeadas)" style="display:none;min-height:64px;margin:4px 0"></textarea>
       <div class="mut" style="font-size:12px">La novedad le llega al analista en Facturas → «Con novedad», en la factura de este pedido.</div>
     </div>
+    <div id="ffRevisar"></div>
     <div class="err" id="ffErr"></div>
     <div class="row" style="margin-top:8px"><span class="sp"></span>
       <button onclick="ffCerrar()">Cancelar</button>
@@ -86,6 +87,7 @@ async function abrirFotoFactura(pedidoId, soloSoportes) {
   FF.pedido = p; FF.foto = null; FF.cufe = null; FF.guardando = false;
   if (FF.fotoUrl) { try { URL.revokeObjectURL(FF.fotoUrl); } catch (e) {} FF.fotoUrl = null; }
   $('ffFoto').value = ''; $('ffFotoCam').value = ''; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = ''; $('ffNumero').value = ''; $('ffErr').textContent = '';
+  FF.numOk = null; if ($('ffRevisar')) { $('ffRevisar').innerHTML = ''; $('ffRevisar').dataset.fijo = ''; $('ffRevisar').dataset.num = ''; }
   $('ffRecibe').value = (typeof perfil !== 'undefined' && perfil && perfil.nombre) || '';
   $('ffTipo').innerHTML = tipos.map(([v, t]) => `<option value="${v}">${escAg(t)}</option>`).join('');
   $('ffNovTipo').innerHTML = FacturaFoto.NOVEDADES.map(([v, t]) => `<option value="${v}">${escAg(t)}</option>`).join('');
@@ -181,6 +183,7 @@ async function ffGuardar() {
   if (rq.centro && $('ffCentro')) { const vc = CentroCosto.validar(centrosCosto, p.marca_id, $('ffCentro').value); if (!vc.ok) errores.push(vc.error); else cc = vc.serie; }
   const vn = FacturaFoto.validarNovedad($('ffNovTipo').value, $('ffNovTexto').value); if (!vn.ok) errores.push(vn.error);
   if (errores.length) { err.innerHTML = errores.map(escAg).join('<br>'); return; }
+  if (!(await ffRevisarNumero(p, tipo, num, rq))) return;
   FF.guardando = true; $('ffGuardar').disabled = true; $('ffGuardar').textContent = 'Guardando...';
   const ruta = FacturaFoto.rutaFoto(p, Date.now(), 'jpg');
   try {
@@ -209,6 +212,52 @@ async function ffGuardar() {
   } finally {
     FF.guardando = false; const b = $('ffGuardar'); if (b) b.disabled = false; try { ffCambiarTipo(FF.tipo); } catch (e) {}
   }
+}
+
+// (14/12/2026) «Obligalos a que si el numero que digitan no es igual al de la factura no los deje avanzar».
+// Antes de guardar, la base compara el numero con las facturas de ESE proveedor que llegaron al banco
+// (supabase/factura_foto_revisar_numero.sql, reglas fijas, sin IA):
+//   ok -> sigue · formato / rango -> NO deja seguir (muestra como son las ultimas facturas y las que llegaron sin pedido)
+//   no_esta / sin_historial -> la factura aun no llega: hay que escribir el numero OTRA VEZ (y puede elegir una de las que llegaron).
+// Si el QR ya identifico la factura, no se pregunta. Si la base aun no tiene la funcion, se guarda como antes.
+function ffNumeroCambio() { FF.numOk = null; const r = $('ffRevisar'); if (r && !r.dataset.fijo) r.innerHTML = ''; }
+function ffUsarNumero(n) { const i = $('ffNumero'); if (i) i.value = n; FF.numOk = null; const r = $('ffRevisar'); if (r) { r.dataset.fijo = ''; r.innerHTML = ''; } ffGuardar(); }
+async function ffRevisarNumero(p, tipo, num, rq) {
+  if (!rq.numero || (tipo !== 'factura' && tipo !== 'nota_credito') || FF.cufe) return true;
+  if (FF.numOk === num) return true;
+  const caja = $('ffRevisar'), err = $('ffErr');
+  // 2a vez: si ya se pidio confirmar, el numero repetido debe ser igual
+  const c2 = $('ffNumero2');
+  if (c2 && caja && caja.dataset.num === num) {
+    const otra = FacturaFoto.numeroLimpio(c2.value);
+    if (!otra) { err.textContent = 'Escribe el número otra vez en la casilla de confirmación.'; c2.focus(); return false; }
+    if (otra !== num) { err.textContent = 'Los dos números no son iguales (' + num + ' y ' + otra + '). Míralo bien en el papel y escríbelo igual en las dos casillas.'; c2.focus(); return false; }
+    FF.numOk = num; return true;
+  }
+  let r;
+  try { r = await SB.rpc('factura_foto_revisar_numero', { p_pedido_id: p.id, p_numero: num, p_tipo: tipo }); } catch (e) { return true; }
+  if (r.error) return true;   // la base aun sin la funcion: se guarda como antes
+  const d = r.data || {};
+  if (d.estado === 'ok') { FF.numOk = num; return true; }
+  const prov = d.proveedor ? '<b>' + escAg(String(d.proveedor).replace(/\.+$/, '')) + '</b>' : 'este proveedor';
+  const ult = (d.ultimas || []).length ? ' Las últimas que llegaron al banco son: <b>' + d.ultimas.map(escAg).join('</b>, <b>') + '</b>.' : '';
+  const libres = (d.libres || []).length ? '<div style="margin-top:6px">¿Es alguna de estas? (llegaron al banco y no tienen pedido):<div class="row" style="gap:6px;margin-top:4px;flex-wrap:wrap">'
+    + d.libres.map((x) => `<button type="button" class="s" style="padding:4px 10px;font-size:13px" onclick="ffUsarNumero('${escAg(x.numero)}')">Es ${escAg(x.numero)}${x.fecha ? ' · ' + escAg(String(x.fecha).slice(0, 10)) : ''}${x.total != null && typeof money === 'function' ? ' · ' + money(x.total) : ''}</button>`).join('') + '</div></div>' : '';
+  if (d.estado === 'formato' || d.estado === 'rango') {
+    caja.dataset.fijo = ''; caja.dataset.num = '';
+    caja.innerHTML = `<div style="margin:8px 0;padding:10px 12px;border:1px solid #fecaca;background:#fef2f2;border-radius:10px;color:#7f1d1d">⛔ <b>El número ${escAg(num)} no corresponde a las facturas de ${prov}.</b>`
+      + (d.estado === 'formato' ? ' Ese proveedor escribe sus facturas con otras letras al inicio' + (d.prefijo ? ' (<b>' + escAg(d.prefijo) + '</b>…)' : '') + '.' : ' El consecutivo está muy lejos de las facturas de ese proveedor.')
+      + ult + '<br>Míralo bien en el papel y escríbelo <b>igual</b>: no se puede guardar con un número que no es.' + libres + '</div>';
+    err.textContent = ''; return false;
+  }
+  // no_esta / sin_historial: confirmar escribiendolo otra vez
+  caja.dataset.fijo = '1'; caja.dataset.num = num;
+  caja.innerHTML = `<div style="margin:8px 0;padding:10px 12px;border:1px solid #fde68a;background:#fffbeb;border-radius:10px;color:#78350f">🔎 La factura <b>${escAg(num)}</b> de ${prov} todavía no está en el banco.${ult}
+    <div style="margin-top:6px"><label style="font-weight:700">Para confirmar, escribe el número otra vez (mirando el papel):</label>
+    <input id="ffNumero2" style="width:180px;margin:4px 0" autocomplete="off" placeholder="otra vez el número"></div>${libres}</div>`;
+  err.textContent = '';
+  try { $('ffNumero2').focus(); } catch (e) {}
+  return false;
 }
 
 // (15/10/2026) DOCUMENTOS DEL PEDIDO: las fotos que se tomaron (factura, nota credito, devolucion, otro), su estado y su novedad
