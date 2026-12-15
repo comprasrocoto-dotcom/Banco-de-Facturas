@@ -26,8 +26,6 @@ function ffModal() {
     <input type="file" id="ffFoto" accept="image/*" style="display:none" onchange="ffElegirFoto(this)">
     <div id="ffFotoVista" style="margin:6px 0"></div>
     <div id="ffQR" class="mut" style="margin:4px 0"></div>
-    <input type="file" id="ffQRCam" accept="image/*" capture="environment" style="display:none" onchange="ffFotoSoloQR(this)">
-    <label id="ffSinQRBox" style="display:none;margin:4px 0;font-size:13px;color:#7f1d1d"><input type="checkbox" id="ffSinQR" style="width:auto;margin:0 6px 0 0">Autorizo guardar este documento SIN leer el código QR (lo reviso yo)</label>
     <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
       <div><label style="font-weight:700">2. <span id="ffNumLbl">N° de la factura</span> <span id="ffNumReq" style="color:#b91c1c">*</span></label><input id="ffNumero" placeholder="Ej. FE38865" style="width:160px;margin:4px 0" autocomplete="off" oninput="ffNumeroCambio()"></div>
       <div><label style="font-weight:700">3. <span id="ffFechaLbl">Fecha Recibido</span> <span style="color:#b91c1c">*</span></label><input type="date" id="ffFecha" style="width:auto;margin:4px 0"></div>
@@ -70,7 +68,7 @@ function ffCambiarTipo(tipo) {
   if (rq.fechaPedido && p.fecha) $('ffFecha').min = String(p.fecha).slice(0, 10); else $('ffFecha').removeAttribute && $('ffFecha').removeAttribute('min');
   $('ffCentroBox').style.display = rq.centro && $('ffCentroSel').innerHTML ? '' : 'none';
   $('ffGuardar').textContent = FF.tipo === 'factura' || FF.tipo === 'nota_credito' ? 'Guardar y buscar ' + (FF.tipo === 'factura' ? 'factura' : 'nota crédito') : 'Guardar';
-  if (!rq.qr) { FF.cufe = null; FF.qrNum = null; ffBloquearNumero(false); $('ffQR').innerHTML = ''; if ($('ffSinQRBox')) $('ffSinQRBox').style.display = 'none'; }
+  if (!rq.qr) { FF.cufe = null; $('ffQR').innerHTML = ''; }
 }
 function ffCambiarNovedad() {
   const hay = !!$('ffNovTipo').value;
@@ -89,7 +87,6 @@ async function abrirFotoFactura(pedidoId, soloSoportes) {
   FF.pedido = p; FF.foto = null; FF.cufe = null; FF.guardando = false;
   if (FF.fotoUrl) { try { URL.revokeObjectURL(FF.fotoUrl); } catch (e) {} FF.fotoUrl = null; }
   $('ffFoto').value = ''; $('ffFotoCam').value = ''; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = ''; $('ffNumero').value = ''; $('ffErr').textContent = '';
-  FF.qrNum = null; ffBloquearNumero(false); if ($('ffSinQR')) $('ffSinQR').checked = false;
   FF.numOk = null; if ($('ffRevisar')) { $('ffRevisar').innerHTML = ''; $('ffRevisar').dataset.fijo = ''; $('ffRevisar').dataset.num = ''; }
   $('ffRecibe').value = (typeof perfil !== 'undefined' && perfil && perfil.nombre) || '';
   $('ffTipo').innerHTML = tipos.map(([v, t]) => `<option value="${v}">${escAg(t)}</option>`).join('');
@@ -111,7 +108,7 @@ async function abrirFotoFactura(pedidoId, soloSoportes) {
 // la foto se reduce (lado mayor 1600 px, JPG) para subir rapido; el QR se busca en una copia mas grande (hasta 2400 px)
 async function ffElegirFoto(input) {
   const f = input.files && input.files[0];
-  FF.foto = null; FF.cufe = null; FF.qrNum = null; ffBloquearNumero(false); $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = '';
+  FF.foto = null; FF.cufe = null; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = '';
   if (!f) return;
   if (!/^image\//.test(f.type)) { $('ffErr').textContent = 'El archivo no es una foto.'; return; }
   if (FF.fotoUrl) { try { URL.revokeObjectURL(FF.fotoUrl); } catch (e) {} FF.fotoUrl = null; }
@@ -132,42 +129,16 @@ async function ffElegirFoto(input) {
   $('ffQR').textContent = 'Buscando el código QR...';
   let texto = null;
   try { texto = await ffLeerQR(f); } catch (e) { texto = null; }
-  ffAplicarQR(FacturaFoto.leerQR(texto), doc);
-}
-
-// (15/12/2026) «tiene que ser obligatorio que lo que ellos escriban manual sea igual a la foto» -> QR OBLIGATORIO en factura y
-// nota credito: el numero sale del codigo QR de la DIAN (lectura exacta, sin IA) y queda BLOQUEADO (no se puede cambiar).
-// Si la foto no deja leer el QR, se pide otra foto SOLO del QR, de cerca (no se guarda: solo se lee). Sin QR no se guarda;
-// unicamente el administrador o un analista pueden autorizar un documento sin QR (casilla), y ahi aplica la revision del numero.
-function ffBloquearNumero(si) { const i = $('ffNumero'); if (!i) return; i.readOnly = !!si; i.style.background = si ? '#f0fdf4' : ''; i.title = si ? 'Este número lo leyó el código QR de la foto: no se puede cambiar' : ''; }
-function ffPuedeSinQR() { return typeof perfil !== 'undefined' && perfil && (perfil.rol === 'admin' || perfil.rol === 'pagos'); }
-function ffAplicarQR(qr, doc) {
-  const box = $('ffSinQRBox');
+  const qr = FacturaFoto.leerQR(texto);
   if (qr && (qr.numero || qr.cufe)) {
-    FF.cufe = qr.cufe || null; FF.qrNum = qr.numero || null;
-    if (qr.numero) { $('ffNumero').value = qr.numero; ffBloquearNumero(true); } else ffBloquearNumero(false);
-    if (box) box.style.display = 'none';
-    $('ffQR').innerHTML = '<span style="color:#166534;font-weight:700">✅ Leí el código QR' + (qr.numero ? ': ' + doc + ' ' + escAg(qr.numero) + ' (el número queda fijo)' : '') + '</span>' +
-      (qr.numero ? '' : ' <span class="mut">(el QR trae el código de la factura; escribe el número como sale en el papel)</span>');
-    try { ffNumeroCambio(); } catch (e) {}
-    return true;
+    FF.cufe = qr.cufe || null;
+    if (qr.numero) $('ffNumero').value = qr.numero;
+    $('ffQR').innerHTML = '<span style="color:#166534;font-weight:700">✅ Leí el código QR' + (qr.numero ? ': ' + doc + ' ' + escAg(qr.numero) : '') + '</span>' +
+      (qr.numero ? '' : ' <span class="mut">(escribe el número)</span>');
+  } else {
+    $('ffQR').innerHTML = '<span style="color:#92400e">No pude leer el código QR: escribe el número de la ' + doc + ' como sale en el papel.</span>';
+    setTimeout(() => { try { $('ffNumero').focus(); } catch (e) {} }, 50);
   }
-  FF.cufe = null; FF.qrNum = null; ffBloquearNumero(false);
-  $('ffQR').innerHTML = '<div style="margin:4px 0;padding:8px 10px;border:1px solid #fecaca;background:#fef2f2;border-radius:10px;color:#7f1d1d">⛔ <b>No pude leer el código QR</b> de la ' + doc + '. Sin el QR no se puede guardar.'
-    + '<div class="row" style="gap:8px;margin-top:6px;align-items:center"><button type="button" class="p" onclick="$(\'ffQRCam\').click()">🔳 Tomar foto de cerca al QR</button>'
-    + '<span class="mut" style="font-size:12px">Acerca el celular hasta que el cuadrito del QR llene la foto, con buena luz y sin sombra.</span></div></div>';
-  if (box) box.style.display = ffPuedeSinQR() ? '' : 'none';
-  return false;
-}
-// foto SOLO para leer el QR (no se sube ni se guarda)
-async function ffFotoSoloQR(input) {
-  const f = input.files && input.files[0]; input.value = '';
-  if (!f) return;
-  const doc = FF.tipo === 'nota_credito' ? 'nota crédito' : 'factura';
-  $('ffQR').textContent = 'Buscando el código QR...';
-  let texto = null;
-  try { texto = await ffLeerQR(f); } catch (e) { texto = null; }
-  ffAplicarQR(FacturaFoto.leerQR(texto), doc);
 }
 
 // texto del QR de la foto, o null. Primero el lector del navegador; si no hay, jsQR (se carga solo cuando hace falta)
@@ -211,10 +182,6 @@ async function ffGuardar() {
   let cc = null;
   if (rq.centro && $('ffCentro')) { const vc = CentroCosto.validar(centrosCosto, p.marca_id, $('ffCentro').value); if (!vc.ok) errores.push(vc.error); else cc = vc.serie; }
   const vn = FacturaFoto.validarNovedad($('ffNovTipo').value, $('ffNovTexto').value); if (!vn.ok) errores.push(vn.error);
-  // (15/12/2026) QR obligatorio en factura y nota credito (ver ffAplicarQR)
-  if (rq.qr && FF.foto && !FF.cufe && !FF.qrNum && !(ffPuedeSinQR() && $('ffSinQR') && $('ffSinQR').checked))
-    errores.push('Falta leer el código QR de la ' + nom + ': toca «Tomar foto de cerca al QR». Sin el QR no se puede guardar' + (ffPuedeSinQR() ? ' (o marca la casilla para autorizarlo tú).' : '; si la ' + nom + ' no trae QR, pídele a un analista que la suba.'));
-  if (rq.qr && FF.qrNum && num !== FF.qrNum) errores.push('El número debe ser el del código QR de la foto: ' + FF.qrNum + '.');
   if (errores.length) { err.innerHTML = errores.map(escAg).join('<br>'); return; }
   if (!(await ffRevisarNumero(p, tipo, num, rq))) return;
   FF.guardando = true; $('ffGuardar').disabled = true; $('ffGuardar').textContent = 'Guardando...';
@@ -256,7 +223,7 @@ async function ffGuardar() {
 function ffNumeroCambio() { FF.numOk = null; const r = $('ffRevisar'); if (r && !r.dataset.fijo) r.innerHTML = ''; }
 function ffUsarNumero(n) { const i = $('ffNumero'); if (i) i.value = n; FF.numOk = null; const r = $('ffRevisar'); if (r) { r.dataset.fijo = ''; r.innerHTML = ''; } ffGuardar(); }
 async function ffRevisarNumero(p, tipo, num, rq) {
-  if (!rq.numero || (tipo !== 'factura' && tipo !== 'nota_credito') || FF.cufe || FF.qrNum) return true;   // con QR el numero es exacto
+  if (!rq.numero || (tipo !== 'factura' && tipo !== 'nota_credito') || FF.cufe) return true;
   if (FF.numOk === num) return true;
   const caja = $('ffRevisar'), err = $('ffErr');
   // 2a vez: si ya se pidio confirmar, el numero repetido debe ser igual
