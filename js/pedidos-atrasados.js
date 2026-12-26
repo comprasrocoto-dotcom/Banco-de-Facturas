@@ -24,7 +24,8 @@
   }
   // cuantos dias lleva un pedido pendiente sin factura (null si no aplica)
   function diasSinFactura(p, hoy) {
-    if (!p || p.estado !== 'pendiente' || p.factura_cufe || !p.fecha) return null;
+    // (26/12/2026) con N° de ingreso ERP ya es «proceso terminado»: no cuenta como atrasado
+    if (!p || p.estado !== 'pendiente' || p.factura_cufe || !p.fecha || String(p.pedido_erp || '').trim()) return null;
     const d = diasEntre(p.fecha, hoy || hoyCo());
     return d == null || d < 0 ? null : d;
   }
