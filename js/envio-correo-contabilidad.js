@@ -66,7 +66,7 @@ async function contArmarPaquete(docs, res) {
   const numeros = new Map(docs.map((f, i) => [f.cufe, i + 1]));
   const ancho = Math.max(3, String(docs.length).length), n3 = (f) => String(numeros.get(f.cufe)).padStart(ancho, '0');
   const z = await bajarPdfsEnZip(docs, (f) => n3(f) + ' ' + BancoUtils.nombreArchivoCiclo(f), 'envio.zip', res, { foto: true, devolver: true, maxBytes: CONT_MAX_ZIP });
-  const fall = new Set(z.fallCufes || []);
+  const fall = typeof contFallReal === 'function' ? contFallReal(z.fallCufes, docs) : new Set(z.fallCufes || []);   // (26/12/2026) pedido sin foto: va solo en el Excel
   const enZip = docs.filter((f) => !fall.has(f.cufe));
   if (!enZip.length) throw new Error('no pude bajar ningún PDF de estos documentos');
   res.textContent = 'Armando el Excel de contabilidad...';
@@ -139,7 +139,8 @@ async function contPrepEnviarCorreo() {
   catch (e) { if (b) b.disabled = false; res.textContent = '❌ No se envió ni se marcó nada: ' + e.message; alert('No se envió ni se marcó nada: ' + e.message); return; }
   // 2. marcar SOLO lo que fue en el ZIP (lo que no se pudo bajar sigue pendiente) -> numero de lote para el asunto
   const quien = (perfil && perfil.nombre) || (usuario && usuario.email) || null;
-  const m = await SB.rpc('contabilidad_marcar', { p_cufes: pq.enZip.map((f) => f.cufe), p_nota: '📧 ' + val.texto + ' · ' + ref, p_usuario: quien });
+  const m = typeof contMarcarEnviados === 'function' ? await contMarcarEnviados(pq.enZip, '📧 ' + val.texto + ' · ' + ref, quien)
+    : await SB.rpc('contabilidad_marcar', { p_cufes: pq.enZip.map((f) => f.cufe), p_nota: '📧 ' + val.texto + ' · ' + ref, p_usuario: quien });
   if (m.error) { if (b) b.disabled = false; res.textContent = '❌ No se envió ni se marcó nada: ' + m.error.message; alert(res.textContent); return; }
   const d = m.data || {};
   CONT_PREP = null; contPrepGuardar();
@@ -158,7 +159,7 @@ async function contPrepEnviarCorreo() {
 }
 
 async function contReenviarLote(lote) {
-  const docs = facturas.filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
+  const docs = facturas.concat(typeof CONT_PEDS !== 'undefined' ? CONT_PEDS : []).filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
   if (!docs.length) { alert('No encuentro los documentos de este lote con el filtro actual.'); return; }
   const para = prompt('¿A qué correo mando el Excel y el ZIP del lote ' + lote + ' (' + docs.length + ' documento(s))?\nVarios: sepáralos con coma. Va con copia a ' + CONT_COPIA + '. No cambia nada de lo marcado.', contCorreoGuardado());
   if (para === null) return;
