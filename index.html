@@ -354,7 +354,7 @@ tr:hover td{background:#f1f5f9}
     <div id="vistaPedidos" style="display:none">
       <div class="row" style="margin-bottom:10px">
         <button class="chip on" id="pe-pend" onclick="setPedVista('pendiente')">Pendientes</button>
-        <button class="chip"    id="pe-fact" onclick="setPedVista('facturado')">Facturados</button>
+        <button class="chip"    id="pe-fact" onclick="setPedVista('facturado')" title="Facturados y los que ya tienen N° de ingreso del ERP (aunque la factura de la DIAN no esté amarrada)">✅ Proceso terminado</button>
         <button class="chip"    id="pe-todos" onclick="setPedVista('todos')">Todos</button>
         <button class="p" id="btnNuevoPedido" onclick="nuevoPedido()">➕ Nuevo pedido</button>
         <button class="p" id="btnIngresos" style="display:none;background:#1e3a8a;border-color:#1e3a8a" onclick="pedirIngresos()">🚀 Iniciar ingresos al ERP</button>
@@ -375,6 +375,7 @@ tr:hover td{background:#f1f5f9}
           <option value="novedad">⚠️ Foto con novedad</option>
           <option value="amarrado">🧾 Con factura amarrada (falta ERP)</option>
           <option value="atrasado">⏰ Atrasados (días sin factura)</option>
+          <option value="terminado">✅ Con ingreso ERP (sin factura DIAN)</option>
           <option value="facturado">✓ Facturado</option>
           <option value="anulado">✕ Anulado</option>
         </select></span>
@@ -2198,9 +2199,15 @@ async function cargarPedidos(){
   await cargarOrdenes();   // estado del bot local (ordenes)
 }
 // (02/12/2026) estado que se VE en cada pedido (para el filtro «Estado»): las mismas etiquetas de la lista
+// (26/12/2026) «si ya tiene el ingreso sacalas de aca y pasalas a proceso terminado»: un pedido pendiente que YA tiene N° de ingreso
+// del ERP (pedido_erp) se muestra como TERMINADO (sale de «Pendientes», queda en «✅ Proceso terminado», sin aviso de días sin factura).
+// Solo es la vista: en la base sigue «pendiente», asi la factura de la DIAN se le puede amarrar cuando llegue y el agente no cambia.
+function pedTerminadoErp(p){ return !!p && p.estado==="pendiente" && !!String(p.pedido_erp||"").trim(); }
+function pedVistaDe(p){ return pedTerminadoErp(p) ? "facturado" : p.estado; }
 function estadoVistaPedido(p){
   if(p.estado==="anulado") return "anulado";
   if(p.estado==="facturado") return "facturado";
+  if(pedTerminadoErp(p)) return "terminado";
   const x=(typeof FF!=="undefined"&&FF.porPedido)?FF.porPedido[p.id]:null;
   const fotoVisible=x && !(p.factura_cufe && (x.tipo_doc||"factura")==="factura");   // misma regla que fotoFacturaBadge
   if(fotoVisible) return x.estado==="NOVEDAD"?"novedad":"esperando";
@@ -2217,7 +2224,7 @@ function pedidosPdf(){
     const limpio=t=>String(t==null?"":t).replace(/[^\x20-\x7E\u00A0-\u00FF]/g,"").replace(/\s+/g," ").trim();
     const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
     const estTxt=p=>{ const v=estadoVistaPedido(p), x=(typeof FF!=="undefined"&&FF.porPedido)?FF.porPedido[p.id]:null;
-      return v==="anulado"?"Anulado":v==="facturado"?"Facturado":v==="novedad"?"Pendiente · foto con novedad"+(x&&x.numero?" ("+x.numero+")":"")
+      return v==="anulado"?"Anulado":v==="facturado"?"Facturado":v==="terminado"?"Terminado · con ingreso ERP (sin factura DIAN)":v==="novedad"?"Pendiente · foto con novedad"+(x&&x.numero?" ("+x.numero+")":"")
         :v==="esperando"?"Pendiente · esperando factura"+(x&&x.numero?" ("+x.numero+")":""):v==="amarrado"?"Pendiente · factura amarrada (falta ERP)":"Pendiente · sin factura ni foto"; };
     // (10/12/2026) «quitale estos dos campos (Factura y Sin factura), y ponle cuantos dias lleva montado el pedido»: dias desde la fecha del pedido hasta hoy
     const hoyTxt=new Date(Date.now()-5*3600000).toISOString().slice(0,10);
@@ -2229,7 +2236,7 @@ function pedidosPdf(){
     const cols=[{t:"Pedido",w:22},{t:"Proveedor",w:70},{t:"Sede",w:46},{t:"Fecha",w:28},{t:"Estado",w:66},{t:"ERP",w:20},{t:"Días montado",w:W-2*M-252}];
     const fSel=$("fped_estado"), sedeTxt=limpio((($("caja_fmSede")||{}).innerText||"").split("\n")[0])||"Todas las sedes";
     const filtros=[ "Sede: "+sedeTxt,
-      fSel&&fSel.value?"Estado: "+limpio(fSel.options[fSel.selectedIndex].text):"Vista: "+({pendiente:"Pendientes",facturado:"Facturados",todos:"Todos"}[pedVista]||pedVista),
+      fSel&&fSel.value?"Estado: "+limpio(fSel.options[fSel.selectedIndex].text):"Vista: "+({pendiente:"Pendientes",facturado:"Proceso terminado",todos:"Todos"}[pedVista]||pedVista),
       ($("fped_desde").value||$("fped_hasta").value)?"Fechas: "+($("fped_desde").value||"...")+" a "+($("fped_hasta").value||"..."):"",
       ($("fped_prov")&&$("fped_prov").value)?"Proveedor: "+limpio($("fped_prov").value):"",
       ($("qp").value||"").trim()?"Búsqueda: "+limpio($("qp").value):"", pedSoloAtrasados?"Solo atrasados":"" ].filter(Boolean).join("   ·   ");
@@ -2263,7 +2270,7 @@ function pintarPedidos(){
   { const cj=$("fped_estado_caja"); if(cj) cj.classList.toggle("on",!!fEst); }   // (10/12/2026) se resalta mas cuando hay un estado elegido
   const hoyAtr=typeof PedidosAtrasados!=="undefined"?PedidosAtrasados.hoyCo():null;
   // con un estado elegido se busca en TODOS los pedidos (no solo en la pestaña), si no la pestaña dejaria la lista vacia (ej. «Facturado» en Pendientes)
-  let l=fEst ? pedidos.slice() : pedidos.filter(p=>pedVista=="todos"||p.estado===pedVista);
+  let l=fEst ? pedidos.slice() : pedidos.filter(p=>pedVista=="todos"||pedVistaDe(p)===pedVista);
   // (15/10/2026) a la SEDE (y al usuario de una sola sede) "Pendientes" le muestra solo lo que AUN NO TIENE FACTURA amarrada: lo ya
   // amarrado esta en manos del agente/analista (se ve en «Todos» hasta que quede facturado). Admin y analistas siguen viendo todo.
   if(!fEst && pedVista==="pendiente" && ((perfil&&perfil.rol==="sede") || (typeof sedeFijaId!=="undefined"&&sedeFijaId))) l=l.filter(p=>!p.factura_cufe);
@@ -2298,6 +2305,7 @@ function pintarPedidos(){
     // (14/10/2026) "anulado" = pedido duplicado por doble toque: no sale en Pendientes ni para amarrar, solo en Todos
     const est = p.estado==="facturado" ? '<span class="badge st-sellada">Facturado</span>'
       : p.estado==="anulado" ? '<span class="badge" style="background:#fee2e2;color:#991b1b" title="'+escAg(p.observacion||"Anulado")+'">Anulado</span>'
+      : pedTerminadoErp(p) ? '<span class="badge st-sellada" title="Ya tiene el N° de ingreso del ERP; la factura de la DIAN aún no está amarrada">✅ Terminado · ingresado</span>'
       : '<span class="badge st-pool">Pendiente</span>';
     const amFecha = p.factura_cufe && p.factura_amarrada_en
       ? ' title="'+(p.fecha_recibido?'Recibida el '+FechaRecibido.mostrar(p.fecha_recibido)+' · ':'')+'Enlazada el '+new Date(p.factura_amarrada_en).toLocaleString('es-CO',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+'"' : '';
@@ -2318,7 +2326,7 @@ function pintarPedidos(){
         <span class="sp"></span>
         ${est} ${atr} ${erp} ${am} ${typeof fotoFacturaBadge==="function"?fotoFacturaBadge(p):""}
         <span class="mut" style="font-weight:700">#${p.numero||""}</span>
-        <span style="width:22px;height:22px;border-radius:50%;background:#15803d;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px">${p.estado==="facturado"?"✓":"●"}</span>
+        <span style="width:22px;height:22px;border-radius:50%;background:#15803d;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px">${p.estado==="facturado"||pedTerminadoErp(p)?"✓":"●"}</span>
         <span class="mut" id="ch_${p.id}">⌄</span>
         ${can("pedidos.borrar")?`<button class="d" title="Borrar pedido" onclick="event.stopPropagation();borrarPedido(${p.id})">🗑</button>`:""}
       </div>
@@ -4171,6 +4179,7 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
   let pedidosMap={};
   try{const {data:ps}=await SB.from("pedidos").select("id,factura_cufe,centro_costo,numero,pedido_erp");
     if(ps)ps.forEach(p=>{if(p.factura_cufe)pedidosMap[p.factura_cufe]={id:p.id,centro:p.centro_costo,numero:p.numero,erp:p.pedido_erp};});
+    if(ps)ps.forEach(p=>{if(!p.factura_cufe&&p.pedido_erp)pedidosMap['PED:'+p.id]={id:p.id,centro:p.centro_costo,numero:p.numero,erp:p.pedido_erp};});   // (26/12/2026) pedidos con ingreso ERP sin factura DIAN
   }catch(e){}
   // 3. lineas de pedidos (insumo) para cruzar con cuentas_contables
   let lineasPorPedido={};
