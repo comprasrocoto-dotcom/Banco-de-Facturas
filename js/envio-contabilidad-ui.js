@@ -6,12 +6,89 @@
 // vuelven a salir (no hay envios repetidos ni pagos dobles). «Enviadas»: los lotes, para volver a bajar uno; un admin puede
 // deshacer un lote marcado por error. Logica pura en js/envio-contabilidad.js; tablas en supabase/envio_contabilidad.sql.
 var CONT_ENV = new Map(), CONT_LOTES = [], CONT_OK = false;
+// (26/12/2026) «ya tienen amarrado el numero del ERP ... asi no tenga amarrada la factura de la DIAN, pasalos para enviar a contabilidad»
+// Pedidos con N° de ingreso ERP (pedido_erp), sin factura DIAN amarrada y no anulados: van como documentos «PED:<id>» con la FOTO
+// de la factura que subio la sede como soporte (sin foto: solo en el Excel). Enviados: tabla contabilidad_envio_pedido
+// (supabase/contabilidad_envio_pedido.sql). Si despues llega su factura DIAN, esa factura se cuenta como YA ENVIADA (mismo lote).
+var CONT_PEDS = [], CONT_PED_OK = false;
+const contEsPed = (f) => !!(f && f._ped);
 
 // documentos de la sede elegida; un analista con sedes asignadas, solo los de sus sedes (16/10/2026: el ZIP y el Excel salen de aqui)
-function contBase() { const l = facturas.filter((f) => sedeOk(f.sede_id)); return typeof listaParaBajar === 'function' ? listaParaBajar(l) : l; }
+function contBase() {
+  const peds = CONT_PEDS.filter((f) => sedeOk(f.sede_id) && (typeof marcaVisible !== 'function' || marcaVisible(f._marca)));
+  const l = facturas.filter((f) => sedeOk(f.sede_id)).concat(peds);
+  return typeof listaParaBajar === 'function' ? listaParaBajar(l) : l;
+}
+// pendientes: un pedido sin factura DIAN y SIN foto tambien va (solo en el Excel), no queda en «sin PDF»
+function contPend(todas) {
+  const p = EnvioContabilidad.pendientes(todas, CONT_ENV, contListo);
+  const pedSinFoto = p.sinPdf.filter(contEsPed);
+  return pedSinFoto.length ? { lista: p.lista.concat(pedSinFoto), sinPdf: p.sinPdf.filter((f) => !contEsPed(f)) } : p;
+}
+// del ZIP: lo que «fallo» porque es un pedido sin foto no se desmarca (va solo en el Excel)
+function contFallReal(fallCufes, docs) {
+  const sinFoto = new Set((docs || []).filter((f) => contEsPed(f) && !f.archivo_recibo).map((f) => f.cufe));
+  return new Set((fallCufes || []).filter((c) => !sinFoto.has(c)));
+}
+// marcar como enviados: facturas + pedidos sin factura DIAN en UN lote (sin pedidos: la funcion de siempre)
+async function contMarcarEnviados(docs, nota, quien) {
+  const cufes = docs.filter((f) => !contEsPed(f)).map((f) => f.cufe), peds = docs.filter(contEsPed).map((f) => f._pedidoId);
+  if (!peds.length) return SB.rpc('contabilidad_marcar', { p_cufes: cufes, p_nota: nota, p_usuario: quien });
+  return SB.rpc('contabilidad_marcar_con_pedidos', { p_cufes: cufes, p_pedidos: peds, p_nota: nota, p_usuario: quien });
+}
+// carga los pedidos con ingreso ERP sin factura DIAN (todos: los enviados quedan marcados en CONT_ENV con «PED:<id>»)
+async function contCargarPedidosSinDian() {
+  CONT_PEDS = []; CONT_PED_OK = false;
+  const env = [];
+  for (let i = 0; ; i += 1000) {
+    const r = await SB.from('contabilidad_envio_pedido').select('pedido_id,lote_id,enviada_en').order('pedido_id').range(i, i + 999);
+    if (r.error) return;   // la base aun sin la tabla: no se muestra nada nuevo (todo sigue como antes)
+    env.push(...(r.data || [])); if (!r.data || r.data.length < 1000) break;
+  }
+  const envPed = new Map(env.map((e) => [Number(e.pedido_id), { lote: Number(e.lote_id), en: e.enviada_en || null }]));
+  // pedidos enviados asi que YA tienen su factura DIAN: esa factura cuenta como enviada (mismo lote), no se manda otra vez
+  const ids = [...envPed.keys()];
+  for (let i = 0; i < ids.length; i += 200) {
+    const r = await SB.from('pedidos').select('id,factura_cufe').in('id', ids.slice(i, i + 200)).not('factura_cufe', 'is', null);
+    (r.data || []).forEach((p) => { if (!CONT_ENV.has(p.factura_cufe)) CONT_ENV.set(p.factura_cufe, envPed.get(Number(p.id))); });
+  }
+  const peds = [];
+  for (let i = 0; i < 20000; i += 1000) {
+    const r = await SB.from('pedidos').select('id,numero,fecha,sede_id,marca_id,proveedor_texto,nit_proveedor,pedido_erp,numero_factura,estado')
+      .not('pedido_erp', 'is', null).neq('pedido_erp', '').is('factura_cufe', null).neq('estado', 'anulado').order('id').range(i, i + 999);
+    if (r.error) return;
+    peds.push(...(r.data || [])); if (!r.data || r.data.length < 1000) break;
+  }
+  const fotos = new Map(), erp = new Map();
+  const pIds = peds.map((p) => p.id);
+  for (let i = 0; i < pIds.length; i += 200) {
+    const r = await SB.from('factura_foto').select('id,pedido_id,numero,foto,recibido_por,fecha_recibido,estado,tipo_doc').in('pedido_id', pIds.slice(i, i + 200)).neq('estado', 'CANCELADA').order('id', { ascending: false });
+    (r.data || []).forEach((x) => { if ((x.tipo_doc || 'factura') === 'factura' && x.foto && !fotos.has(x.pedido_id)) fotos.set(x.pedido_id, x); });
+  }
+  const caus = (n) => String(n || '').replace(/[\s/]+/g, '').toUpperCase();
+  const cs = [...new Set(peds.map((p) => caus(p.pedido_erp)))];
+  for (let i = 0; i < cs.length; i += 100) {
+    const r = await SB.from('erp_documento').select('causacion,fecha,base,impuestos,neto,su_doc').in('causacion', cs.slice(i, i + 100));
+    (r.data || []).forEach((d) => erp.set(caus(d.causacion), d));
+  }
+  const sedeMarca = (id) => { const x = (typeof sedes !== 'undefined' ? sedes : []).find((y) => y.id === id); return x ? x.marca_id : null; };
+  CONT_PEDS = peds.map((p) => {
+    const ft = fotos.get(p.id) || null, d = erp.get(caus(p.pedido_erp)) || null;
+    const neto = d ? Number(d.neto != null ? d.neto : (Number(d.base || 0) + Number(d.impuestos || 0))) : 0;
+    const iva = d && Number(d.base) > 0 ? Math.round(Number(d.impuestos || 0) / Number(d.base) * 100) : 0;
+    const doc = { cufe: 'PED:' + p.id, _ped: true, _pedidoId: p.id, _pedNumero: p.numero, _marca: p.marca_id != null ? p.marca_id : sedeMarca(p.sede_id), _sinFoto: !ft,
+      documento: (ft && ft.numero) || p.numero_factura || ('SIN FACTURA DIAN ' + p.numero), emisor: p.proveedor_texto || '', nit_emisor: p.nit_proveedor || '',
+      sede_id: p.sede_id, num_ingreso: p.pedido_erp, pedido_erp: p.pedido_erp, total: neto, iva, tipo: 'factura', estado: 'asignada',
+      fecha_ingreso: (d && d.fecha) || p.fecha, fecha_emision: (ft && ft.fecha_recibido) || p.fecha,
+      archivo_recibo: ft ? ft.foto : null, archivo_pdf: ft ? ft.foto : null, recibido_por: ft ? ft.recibido_por : null };
+    const e = envPed.get(Number(p.id)); if (e) CONT_ENV.set(doc.cufe, e);
+    return doc;
+  });
+  CONT_PED_OK = true;
+}
 
 // (27/10/2026) que va a contabilidad: con ingreso al ERP (sellado o no, si ya tiene sede). Logica en EnvioContabilidad.listoParaEnviar
-function contListo(f) { return EnvioContabilidad.listoParaEnviar(f, BancoUtils.esTerminada); }
+function contListo(f) { return contEsPed(f) ? !!f.num_ingreso : EnvioContabilidad.listoParaEnviar(f, BancoUtils.esTerminada); }
 
 function contEnvioPuede() { return typeof perfil !== 'undefined' && perfil && (perfil.rol === 'admin' || perfil.rol === 'pagos'); }
 
@@ -29,6 +106,7 @@ async function cargarEnvioContabilidad() {
       if (!r.data || r.data.length < 1000) break;
     }
     CONT_ENV = EnvioContabilidad.indexar(filas);
+    try { await contCargarPedidosSinDian(); } catch (e) { CONT_PEDS = []; CONT_PED_OK = false; }   // (26/12/2026)
     let l = await SB.from('contabilidad_lote').select('id,creado_en,creado_por,cantidad,nota,anulado,correo_para,correo_ids,referencia').order('id', { ascending: false }).limit(300);
     if (l.error) l = await SB.from('contabilidad_lote').select('id,creado_en,creado_por,cantidad,nota,anulado').order('id', { ascending: false }).limit(300);   // base sin las columnas del correo (27/10/2026)
     CONT_LOTES = (l.data || []);
@@ -37,7 +115,7 @@ async function cargarEnvioContabilidad() {
   } catch (e) { CONT_OK = false; }
   ['v-envio', 'v-enviadas'].forEach((id) => { const b = $(id); if (b) b.style.display = CONT_OK ? '' : 'none'; });
   const n = $('nEnvio');
-  if (n && CONT_OK) { const p = EnvioContabilidad.pendientes(contBase(), CONT_ENV, contListo); const c = p.lista.length + p.sinPdf.length; n.textContent = c ? '(' + c + ')' : '(0)'; n.style.color = c ? '#b91c1c' : ''; }
+  if (n && CONT_OK) { const p = contPend(contBase()); const c = p.lista.length + p.sinPdf.length; n.textContent = c ? '(' + c + ')' : '(0)'; n.style.color = c ? '#b91c1c' : ''; }
 }
 
 // (10/11/2026) ver UN lote: «📦 Enviadas a contabilidad» mostrando solo los documentos de ese lote (null = todos)
@@ -62,7 +140,7 @@ function pintarPanelEnvio(v) {
   if (!v || !CONT_OK) { caja.innerHTML = ''; return; }
   const todas = contBase();
   if (v === 'envio') {
-    const p = EnvioContabilidad.pendientes(todas, CONT_ENV, contListo);
+    const p = contPend(todas);
     if (CONT_PREP === null) contPrepLeer();
     // (28/10/2026) un envio preparado cuyos documentos YA NO estan pendientes en NINGUNA sede (se enviaron por otro lado) se cierra
     // solo: antes se quedaba guardado en el navegador y tapaba la lista (Arrebatao: 153 pendientes ocultos detras de un envio vacio)
@@ -73,6 +151,7 @@ function pintarPanelEnvio(v) {
       <div class="row" style="gap:10px;align-items:center">
         <div style="flex:1 1 300px"><div style="font-weight:700;color:#1e3a8a">📤 ${p.lista.length} documento(s) por enviar a contabilidad</div>
           <div class="mut">Todo lo que ya tiene ingreso al ERP (sellado o todavía sin sellar, y las notas crédito) y aún no se ha enviado, sea de la fecha que sea.${p.lista.filter((f) => EnvioContabilidad.sinSellar(f, BancoUtils.esTerminada)).length ? ` ${p.lista.filter((f) => EnvioContabilidad.sinSellar(f, BancoUtils.esTerminada)).length} aún sin sellar.` : ''}${viejos ? ` <b style="color:#b91c1c">${viejos} llevan 2 días o más sin enviar.</b>` : ''}${p.sinPdf.length ? ` <b style="color:#b45309">${p.sinPdf.length} sin PDF en la web (no entran al ZIP).</b>` : ''}</div></div>
+        ${p.lista.filter(contEsPed).length ? `<div class="mut" style="flex-basis:100%;color:#7c2d12">🧾 Incluye <b>${p.lista.filter(contEsPed).length}</b> pedido(s) con N° de ingreso ERP que todavía no tienen la factura de la DIAN: van con la foto de la factura que subió la sede${p.lista.filter((f) => contEsPed(f) && f._sinFoto).length ? ' (' + p.lista.filter((f) => contEsPed(f) && f._sinFoto).length + ' sin foto: van solo en el Excel)' : ''}.</div>` : ''}
         <button onclick="contExcelTodos()" title="Todos los documentos del banco con su ingreso ERP y si ya se enviaron a contabilidad (lote, fecha, correo)">📊 Excel de TODOS los documentos</button>
         ${p.lista.length ? `<button class="p" id="btnEnviarCont" onclick="contPrepIniciar()" title="Saca la lista FIJA de lo que se va a enviar; cada documento con su casilla">📋 Preparar envío (${p.lista.length})</button>` : '<span class="badge st-sellada">✅ Nada pendiente</span>'}
       </div><div class="mut" id="envioRes" style="margin-top:6px"></div></div>`;
@@ -105,7 +184,7 @@ var CONT_PREP = null;
 function contPrepClave() { return 'bf_envio_prep_' + ((typeof usuario !== 'undefined' && usuario && usuario.id) || 'x'); }
 function contPrepLeer() { try { const s = localStorage.getItem(contPrepClave()); CONT_PREP = s ? JSON.parse(s) : null; } catch (e) { /* sin storage: solo no se recuerda */ } }
 function contPrepGuardar() { try { if (CONT_PREP) localStorage.setItem(contPrepClave(), JSON.stringify(CONT_PREP)); else localStorage.removeItem(contPrepClave()); } catch (e) { /* sin storage */ } }
-function contPendientes() { return EnvioContabilidad.pendientes(contBase(), CONT_ENV, contListo); }
+function contPendientes() { return contPend(contBase()); }
 // (19/10/2026) al marcar / desmarcar, la lista se vuelve a pintar: se guarda y se repone donde iba el scroll
 // (antes saltaba al inicio de la lista con cada casilla)
 function contPrepRefrescar() {
@@ -124,10 +203,10 @@ function contPrepHtml(p) {
   const prep = new Date(CONT_PREP.creado).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
   const filas = v.docs.map((f) => `<tr style="border-bottom:1px solid var(--line)${CONT_PREP.marcados[f.cufe] ? '' : ';opacity:.5'}">
       <td style="width:28px"><input type="checkbox" style="width:auto;margin:0" ${CONT_PREP.marcados[f.cufe] ? 'checked' : ''} onchange="contPrepMarcar('${f.cufe}',this.checked)"></td>
-      <td><b>${escAg((f.prefijo || '') + (f.folio || '') || f.documento || '')}</b>${f.tipo === 'nota_credito' ? ' <span class="badge">NC</span>' : ''}</td>
+      <td><b>${escAg((f.prefijo || '') + (f.folio || '') || f.documento || '')}</b>${f.tipo === 'nota_credito' ? ' <span class="badge">NC</span>' : ''}${contEsPed(f) ? ` <span class="badge" style="color:#7c2d12;background:#ffedd5;border-color:#fdba74" title="Pedido ${escAg(f._pedNumero)} con ingreso ERP; la factura de la DIAN aún no está amarrada">🧾 ${escAg(f._pedNumero)} · sin factura DIAN${f._sinFoto ? ' · sin foto' : ''}</span>` : ''}</td>
       <td>${escAg(f.emisor || '')}</td><td>${escAg(nombreSede(f.sede_id))}</td><td>${escAg(f.num_ingreso || '')}</td>
       <td style="text-align:right">${typeof money === 'function' ? money(f.total) : escAg(f.total)}</td>
-      <td><button class="s" style="padding:2px 8px" onclick="verPdf('${f.cufe}')">📄</button></td></tr>`).join('');
+      <td>${contEsPed(f) ? (f.archivo_recibo ? `<button class="s" style="padding:2px 8px" title="Foto de la factura que subió la sede" onclick="verPdfArchivo('${escAg(f.archivo_recibo)}')">📸</button>` : '') : `<button class="s" style="padding:2px 8px" onclick="verPdf('${f.cufe}')">📄</button>`}</td></tr>`).join('');
   return `<div class="card" style="border-left:5px solid #1e3a8a;margin-bottom:12px">
     <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <div style="flex:1 1 280px"><div style="font-weight:700;color:#1e3a8a">📋 Envío preparado (${prep}) · ${sel.length} de ${v.docs.length} marcado(s) · ${typeof money === 'function' ? money(total) : total}</div>
@@ -161,8 +240,8 @@ function contPrepTodos(valor) { if (!CONT_PREP) return; const v = EnvioContabili
 // ¿al envio preparado le queda algun documento pendiente (en cualquier sede, sin el filtro de sede)?
 function contPrepVivo() {
   if (!CONT_PREP || !CONT_PREP.cufes || !CONT_PREP.cufes.length) return false;
-  const todas = typeof listaParaBajar === 'function' ? listaParaBajar(facturas) : facturas;
-  const pend = new Set(EnvioContabilidad.pendientes(todas, CONT_ENV, contListo).lista.map((f) => f.cufe));
+  const base = facturas.concat(CONT_PEDS), todas = typeof listaParaBajar === 'function' ? listaParaBajar(base) : base;
+  const pend = new Set(contPend(todas).lista.map((f) => f.cufe));
   return CONT_PREP.cufes.some((c) => pend.has(c));
 }
 // el envio preparado es de otra sede: se cierra y se prepara uno nuevo con lo de la sede que se ve (el anterior
@@ -181,7 +260,7 @@ async function contPrepBajar() {
   try {
     const hoy = BancoUtils.hoyColombia();
     const r = await bajarPdfsEnZip(sel, BancoUtils.nombreArchivoCiclo, 'envio_contabilidad_' + hoy + '.zip', res, { foto: true });   // (19/10/2026) foto del pedido
-    const fall = new Set(r.fallCufes || []);
+    const fall = contFallReal(r.fallCufes, sel);
     if (fall.size) fall.forEach((c) => { CONT_PREP = EnvioContabilidad.marcar(CONT_PREP, c, false); });   // sin PDF: se desmarca (sigue pendiente)
     const enZip = sel.filter((f) => !fall.has(f.cufe));
     if (!enZip.length) { contPrepGuardar(); contPrepRefrescar(); const rr = $('envioRes'); if (rr) rr.textContent = 'No pude bajar ningún PDF: no hay nada para marcar.'; return; }
@@ -199,7 +278,7 @@ async function contPrepConfirmar() {
   const ok = EnvioContabilidad.puedeConfirmar(CONT_PREP, sel);
   if (!ok.ok) { alert(ok.motivo); return; }
   if (!confirm('¿Marcar como ENVIADOS a contabilidad estos ' + sel.length + ' documento(s)?\n\nNo vuelven a salir en «Por enviar». Los desmarcados (' + (v.docs.length - sel.length) + ') siguen pendientes.')) return;
-  const rr = await SB.rpc('contabilidad_marcar', { p_cufes: sel.map((f) => f.cufe), p_nota: null, p_usuario: (perfil && perfil.nombre) || (usuario && usuario.email) || null });
+  const rr = await contMarcarEnviados(sel, null, (perfil && perfil.nombre) || (usuario && usuario.email) || null);
   if (rr.error) { const res = $('envioRes'); if (res) res.textContent = 'No se pudieron marcar: ' + rr.error.message; return; }
   const d = rr.data || {};
   CONT_PREP = null; contPrepGuardar();
@@ -208,7 +287,7 @@ async function contPrepConfirmar() {
 }
 
 async function rebajarLote(lote) {
-  const docs = facturas.filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
+  const docs = facturas.concat(CONT_PEDS).filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
   if (!docs.length) return;
   const res = $('envioRes') || $('resdesc');
   const r = await bajarPdfsEnZip(docs, BancoUtils.nombreArchivoCiclo, 'envio_contabilidad_lote_' + lote + '.zip', res, { foto: true });
