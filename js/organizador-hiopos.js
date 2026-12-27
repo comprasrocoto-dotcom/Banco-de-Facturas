@@ -188,7 +188,8 @@
       const hs = datos[i].map(plano);
       if (hs.includes('folio') && hs.includes('total') && (hs.includes('prefijo') || hs.some((h) => /cufe|cude/.test(h)))) { fe = i; break; }
     }
-    if (fe < 0) return { registros: [], error: 'No encontré las columnas del reporte de la DIAN (Prefijo, Folio, Total, IVA...). Bájalo de la DIAN en Excel o CSV.' };
+    if (fe < 0) { const b = leerEnvioBanco(datos); if (b) return b; }
+    if (fe < 0) return { registros: [], error: 'No encontré las columnas del reporte de la DIAN (Prefijo, Folio, Total, IVA...) ni las del Excel de envío a contabilidad del Banco (N. Factura, Proveedor, Total, N. Ingreso ERP). Carga uno de esos dos archivos.' };
     const H = datos[fe].map(plano), col = (n) => H.indexOf(plano(n));
     const cPre = col('Prefijo'), cFol = col('Folio'), cTot = col('Total'), cEmi = col('Nombre Emisor'), cNit = col('NIT Emisor'), cGru = col('Grupo'), cTipo = col('Tipo de documento');
     const cImp = IMPUESTOS_DIAN.map((n) => [n, col(n)]).filter(([, i]) => i >= 0);
@@ -210,27 +211,61 @@
     }
     return { registros, error: registros.length ? null : 'El reporte de la DIAN no trae facturas recibidas.' };
   }
+  // (27/12/2026) «organiza la estructura de este informe para que haga el cruce con esta base de datos»: tambien se acepta el Excel
+  // «envio_contabilidad_*.xlsx» que baja el Banco (Marca, Fecha Ingreso, N. Factura, Proveedor, NIT Emisor, Sede, ..., Base, IVA, Total,
+  // N. Ingreso ERP). Se cruza con Hiopos PRIMERO por el N° de ingreso del ERP (FCRC6195 = «FCRC / 6195») y si no, por el N° de factura.
+  // Si el archivo no trae ningun IVA (el Banco a veces no lo tiene), solo se compara el TOTAL (la base y el impuesto no son confiables).
+  // Los numeros que empiezan por CC son cuentas de cobro: no cuentan como factura electronica.
+  function leerEnvioBanco(datos) {
+    let fe = -1;
+    for (let i = 0; i < Math.min(datos.length, 15); i++) {
+      const hs = datos[i].map(plano);
+      if (hs.includes('n factura') && hs.includes('total') && (hs.includes('n ingreso erp') || hs.includes('proveedor'))) { fe = i; break; }
+    }
+    if (fe < 0) return null;
+    const H = datos[fe].map(plano), col = (n) => H.indexOf(n);
+    const cDoc = col('n factura'), cTot = col('total'), cEmi = col('proveedor'), cNit = col('nit emisor'), cIva = col('iva'), cBase = col('base'),
+      cIng = col('n ingreso erp'), cFec = col('fecha ingreso'), cMarca = col('marca'), cSede = col('sede');
+    const registros = [];
+    for (let i = fe + 1; i < datos.length; i++) {
+      const r = datos[i], docTxt = String(r[cDoc] == null ? '' : r[cDoc]).trim(), doc = alnum(docTxt);
+      const total = aNumero(r[cTot]); if (!doc || total == null) continue;
+      const iva = cIva >= 0 ? Math.abs(aNumero(r[cIva]) || 0) : 0, base = cBase >= 0 && aNumero(r[cBase]) != null ? Math.abs(aNumero(r[cBase])) : Math.abs(total) - iva;
+      registros.push({ doc, documento: docTxt, emisor: String(cEmi >= 0 ? r[cEmi] || '' : '').trim(), nit: String(cNit >= 0 ? r[cNit] || '' : '').replace(/\D/g, ''),
+        tipo: /^CC/.test(doc) ? 'cuenta_cobro' : '', total: Math.abs(total), impuestos: iva, base: Math.round(base * 100) / 100, desglose: iva ? { IVA: iva } : {},
+        retenciones: 0, fecha: cFec >= 0 ? aFecha(r[cFec]) : null, ingreso: cIng >= 0 ? alnum(r[cIng]) : '', num_ingreso: cIng >= 0 ? String(r[cIng] || '').trim() : '',
+        marca: cMarca >= 0 ? String(r[cMarca] || '').trim() : '', sede: cSede >= 0 ? String(r[cSede] || '').trim() : '', fuente: 'el envío a contabilidad del Banco' });
+    }
+    const soloTotal = !registros.some((x) => x.impuestos);
+    if (soloTotal) registros.forEach((x) => { x.soloTotal = true; });
+    return { registros, formato: 'banco', soloTotal, error: registros.length ? null : 'El Excel de envío a contabilidad no trae documentos.' };
+  }
   // filas del Organizador vs registros de la DIAN -> { porFila: Map(fila -> {campos, factura}), comparadas, sinFactura, ambiguas }
   // Se empareja por Su Doc = Prefijo+Folio; si hay varias facturas con ese numero (otro proveedor), por el nombre del proveedor.
   function compararConDian(filas, registros) {
     const por = new Map();
     for (const d of registros || []) (por.get(d.doc) || por.set(d.doc, []).get(d.doc)).push(d);
-    const porFila = new Map(); let comparadas = 0, sinFactura = 0, ambiguas = 0;
+    const porIng = new Map();   // (27/12/2026) Excel del Banco: por N° de ingreso del ERP
+    for (const d of registros || []) if (d.ingreso) (porIng.get(d.ingreso) || porIng.set(d.ingreso, []).get(d.ingreso)).push(d);
+    const porFila = new Map(), usados = new Set(); let comparadas = 0, sinFactura = 0, ambiguas = 0, porIngreso = 0;
     for (const x of filas || []) {
-      const v = x.v; let l = por.get(alnum(v['Su Doc'])) || [];
+      const v = x.v, li = v.INGRESO ? porIng.get(alnum(v.INGRESO)) || [] : [];
+      let l = li.length === 1 ? li : por.get(alnum(v['Su Doc'])) || [];
+      if (li.length === 1) porIngreso++;
       if (l.length > 1) { const p = l.filter((d) => parecido(d.emisor, v.Contacto) >= 0.5); l = p.length ? p : l; }
       if (!l.length) { sinFactura++; continue; }
       if (l.length > 1) { ambiguas++; continue; }
-      const f = l[0]; comparadas++;
+      const f = l[0]; comparadas++; usados.add(f);
       const ab = (n) => Math.abs(Number(n) || 0);
       const hB = ab(v.Base), hI = ab(v.Impuestos), hT = Math.round((hB + hI) * 100) / 100;
       const campos = [];
-      if (Math.abs(hB - f.base) > TOLERANCIA) campos.push({ campo: 'Base', hiopos: hB, factura: f.base });
-      if (Math.abs(hI - f.impuestos) > TOLERANCIA) campos.push({ campo: 'Impuestos', hiopos: hI, factura: f.impuestos });
+      if (!f.soloTotal && Math.abs(hB - f.base) > TOLERANCIA) campos.push({ campo: 'Base', hiopos: hB, factura: f.base });
+      if (!f.soloTotal && Math.abs(hI - f.impuestos) > TOLERANCIA) campos.push({ campo: 'Impuestos', hiopos: hI, factura: f.impuestos });
       if (Math.abs(hT - f.total) > TOLERANCIA) campos.push({ campo: 'Total', hiopos: hT, factura: f.total });
       if (campos.length) porFila.set(x.fila, { campos, factura: f });
     }
-    return { porFila, comparadas, sinFactura, ambiguas };
+    const noEnHiopos = (registros || []).filter((d) => !usados.has(d));   // (27/12/2026) estan en el archivo cargado pero no en el de Hiopos
+    return { porFila, comparadas, sinFactura, ambiguas, porIngreso, noEnHiopos };
   }
   const pesos = (n) => '$ ' + Math.round(Number(n) || 0).toLocaleString('es-CO');
   // texto de la alerta: "Base: Hiopos $ 409.103 · factura $ 397.023 | Impuestos: ... (IVA $ 16.668 + IBUA $ 3.888)"
@@ -563,5 +598,5 @@
 
   return { tablaDesdeEnvio, NOTA_SIN_ERP,
     COLUMNAS, NUMERICAS, REQUERIDAS, LEYENDA_CC, LEYENDA_CM, DETALLE_SERIE, COLOR, plano, columnaDe, contactoClave, serieDe, detalleDeSerie,
-    aNumero, aFecha, aHora, aBooleano, agregarLeyenda, cuentaCobroWeb, leerCsv, leerTabla, completarDesdeWeb, ingresoLegible, leerDian, compararConDian, textoDiferencia, IMPUESTOS_DIAN, TIPO, TIPO_TXT, claveProveedor, indicioCuentaCobro, mapaReglas, armarEvidencia, facturaElectronica, clasificar, resumen, contactos, filaExcel, armarLibro };
+    aNumero, aFecha, aHora, aBooleano, agregarLeyenda, cuentaCobroWeb, leerCsv, leerTabla, completarDesdeWeb, ingresoLegible, leerDian, leerEnvioBanco, compararConDian, textoDiferencia, IMPUESTOS_DIAN, TIPO, TIPO_TXT, claveProveedor, indicioCuentaCobro, mapaReglas, armarEvidencia, facturaElectronica, clasificar, resumen, contactos, filaExcel, armarLibro };
 });
