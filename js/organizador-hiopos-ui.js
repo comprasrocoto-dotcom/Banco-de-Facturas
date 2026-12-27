@@ -10,7 +10,7 @@
 // pinta el modulo en su contenedor (#hioposRaiz)
 function orgHPintar() { const c = document.getElementById('hioposRaiz'); if (c) pintarOrganizadorHiopos(c); }
 let orgH = { nombre: '', lectura: null, reglas: new Map(), cargadas: false, ver: 'documentos', q: '', error: '', procesando: false,
-  dian: null, dianNombre: '', dianError: '', banco: null, bancoError: '', correcciones: new Map(), huella: '', yaOrganizado: null,
+  dian: null, dianNombre: '', dianError: '', dianFormato: '', dianSoloTotal: false, banco: null, bancoError: '', correcciones: new Map(), huella: '', yaOrganizado: null,
   ejecuciones: [], verReglas: false, historial: [] };
 const orgHUsuario = () => (perfil && perfil.nombre) || (usuario && usuario.email) || null;
 
@@ -51,7 +51,7 @@ const orgHReglasLista = () => [...orgH.reglas.values()];
 function orgHCalcular() {
   if (!orgH.lectura) return null;
   const banco = orgH.banco || { facturas: [], proveedores: [] };
-  const dianFacturas = (orgH.dian || []).map((d) => ({ doc: d.doc, emisor: d.emisor, nit: d.nit, fuente: 'el reporte de la DIAN' }));
+  const dianFacturas = (orgH.dian || []).map((d) => ({ doc: d.doc, documento: d.documento, emisor: d.emisor, nit: d.nit, tipo: d.tipo, num_ingreso: d.num_ingreso, fuente: d.fuente || 'el reporte de la DIAN' }));
   const evidencia = OrganizadorHiopos.armarEvidencia({ facturas: [...banco.facturas, ...dianFacturas], proveedores: banco.proveedores });
   orgH.evidencia = evidencia;   // (26/10/2026) la hoja contable saca de aqui el NIT de cada proveedor (nombre -> NIT)
   const cl = OrganizadorHiopos.clasificar(orgH.lectura.filas, orgHReglasLista(), evidencia, orgH.correcciones);
@@ -125,7 +125,7 @@ async function orgHDian(input) {
     }
     const d = OrganizadorHiopos.leerDian(aoa);
     if (d.error) throw new Error(d.error);
-    orgH.dian = d.registros;
+    orgH.dian = d.registros; orgH.dianFormato = d.formato || 'dian'; orgH.dianSoloTotal = !!d.soloTotal;
     if (orgH.lectura) orgH.ver = 'dif';
   } catch (e) { orgH.dianError = e.message; }
   input.value = '';
@@ -272,7 +272,7 @@ function pintarOrganizadorHiopos(c) {
     <label class="s" style="display:inline-block;cursor:pointer;padding:8px 14px;border-radius:8px;background:#0f766e;color:#fff;font-weight:700">📂 Cargar Excel o CSV de Hiopos<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="orgHArchivo(this)"></label>
     ${orgH.nombre ? `<span class="mut" style="margin-left:8px">${escAg(orgH.nombre)}</span>` : ''}
     <div style="margin-top:8px"><label class="s" style="display:inline-block;cursor:pointer;padding:6px 12px;border-radius:8px;background:#1e3a8a;color:#fff;font-weight:700">📄 Cargar reporte de la DIAN<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="orgHDian(this)"></label>
-      <span class="mut" style="margin-left:8px">${orgH.dianNombre ? escAg(orgH.dianNombre) + (orgH.dian ? ' · ' + orgH.dian.length + ' facturas recibidas' : '') : 'Identifica las facturas electrónicas y compara la base, el impuesto y el total con cada factura.'}</span>
+      <span class="mut" style="margin-left:8px">${orgH.dianNombre ? escAg(orgH.dianNombre) + (orgH.dian ? ' · ' + orgH.dian.length + (orgH.dianFormato === 'banco' ? ' documentos del envío a contabilidad (Banco)' : ' facturas recibidas') : '') : 'Identifica las facturas electrónicas y compara la base, el impuesto y el total con cada factura.'}</span>
       ${orgH.dianError ? `<div class="err" style="margin-top:6px">${escAg(orgH.dianError)}</div>` : ''}</div>
     ${orgH.error ? `<div class="err" style="margin-top:8px">${escAg(orgH.error)}</div>` : ''}
     <div style="margin-top:8px"><button class="s" onclick="orgHVerReglas()">${orgH.verReglas ? 'Ocultar' : '⚙️ Ver'} reglas guardadas (${orgH.reglas.size})</button></div></div>`;
@@ -301,8 +301,12 @@ function pintarOrganizadorHiopos(c) {
     const conDif = x.cl.documentos.filter((z) => C.porFila.has(z.fila));
     h += n ? `<div class="err" style="padding:10px 12px;border:2px solid #b91c1c;border-radius:9px;background:#fef2f2"><b>⚠️ ${n} documento(s) con BASE, IMPUESTO o TOTAL distinto a la factura: modifícalos en Hiopos.</b>
         <div style="margin-top:6px;font-weight:400">${conDif.slice(0, 15).map((z) => `• <b>${escAg(z.v.INGRESO || '')}</b> ${escAg(z.v['Su Doc'])} · ${escAg(z.v.Contacto)}: ${escAg(OrganizadorHiopos.textoDiferencia(C.porFila.get(z.fila)))}`).join('<br>')}${n > 15 ? `<br>… y ${n - 15} más (en la vista "≠ Factura" y en el Excel)` : ''}</div></div>`
-      : `<div class="mut" style="color:#166534">✅ Base, impuesto y total iguales a la factura en los ${C.comparadas} documento(s) que están en el reporte de la DIAN.</div>`;
-    if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) no están en el reporte de la DIAN (no se pudieron comparar).</div>`;
+      : `<div class="mut" style="color:#166534">✅ ${orgH.dianSoloTotal ? 'Total igual' : 'Base, impuesto y total iguales'} a la factura en los ${C.comparadas} documento(s) que están en ${orgH.dianFormato === 'banco' ? 'el envío a contabilidad' : 'el reporte de la DIAN'}.</div>`;
+    if (orgH.dianFormato === 'banco') {   // (27/12/2026) cruce con el Excel de envio a contabilidad del Banco
+      h += `<div class="mut">🔗 Cruce con el envío a contabilidad: <b>${C.comparadas}</b> documento(s) de Hiopos encontrados (${C.porIngreso} por el N° de ingreso del ERP, ${C.comparadas - C.porIngreso} por el N° de factura)${orgH.dianSoloTotal ? '. El archivo no trae IVA: solo se comparó el TOTAL' : ''}.</div>`;
+      if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) de Hiopos NO están en el envío a contabilidad.</div>`;
+      if (C.noEnHiopos.length) h += `<div class="err">${C.noEnHiopos.length} documento(s) del envío a contabilidad NO están en el archivo de Hiopos: ${C.noEnHiopos.slice(0, 12).map((d) => `<b>${escAg(d.num_ingreso || '')}</b> ${escAg(d.documento)} · ${escAg(d.emisor)}`).join(' · ')}${C.noEnHiopos.length > 12 ? ' … y ' + (C.noEnHiopos.length - 12) + ' más' : ''}</div>`;
+    } else if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) no están en el reporte de la DIAN (no se pudieron comparar).</div>`;
     if (C.ambiguas) h += `<div class="mut">${C.ambiguas} documento(s) con el mismo número en varias facturas de la DIAN: no se compararon.</div>`;
   }
   if (L.faltan.length) h += `<div class="err">Faltan columnas en el archivo: <b>${escAg(L.faltan.join(', '))}</b>. Esas celdas quedan vacías (no se inventan).</div>`;
