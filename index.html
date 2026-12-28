@@ -4122,6 +4122,21 @@ async function bajarPdfsEnZip(lista, nombreFn, nombreZip, res, opc){
     try{ if(res) res.textContent="Armando el Excel de cada sede..."; (await opc.extras(okCufes)||[]).forEach(x=>{ if(x&&x.blob) archivos.push({nombre:x.nombre,blob:x.blob}); }); }
     catch(e){ console.warn("Excel dentro del ZIP:",e); }
   }
+  // (28/12/2026) «la carpeta de cada sede debe ser comprimida»: con opc.zipPorSede cada carpeta va como su propio ZIP dentro del ZIP
+  if(ok&&opc&&opc.zipPorSede&&!opc.devolver){
+    const porCarpeta=new Map(), sueltos=[];
+    const horaZip=new Date().toLocaleTimeString("es-CO",{timeZone:"America/Bogota",hour:"2-digit",minute:"2-digit",hour12:false}).replace(/\D+/,"h").replace(/[^\dh]/g,"");
+    archivos.forEach(x=>{const i=x.nombre.indexOf("/"); if(i>0){const k=x.nombre.slice(0,i); if(!porCarpeta.has(k))porCarpeta.set(k,[]); porCarpeta.get(k).push({nombre:x.nombre.slice(i+1),blob:x.blob});} else sueltos.push(x);});
+    const nuevos=[];
+    for(const [k,l] of porCarpeta){
+      if(res) res.textContent="Comprimiendo la carpeta "+k+"...";
+      // «las carpetas se descarguen con el nombre de la sede, mes y fecha. Ejemplo Amsterdam- envio_contabilidad_2026-12-28»
+      const etiqueta=k+" - "+String(nombreZip||"").replace(/\.zip$/i,"")+" "+horaZip;   // «y hora» (15h48: Windows no deja «:» en nombres)
+      const zs=new JSZip(); l.forEach(x=>zs.file(etiqueta+"/"+x.nombre,x.blob));
+      nuevos.push({nombre:etiqueta+".zip",blob:await zs.generateAsync({type:"blob"})});
+    }
+    archivos.length=0; nuevos.concat(sueltos).forEach(x=>archivos.push(x));
+  }
   const partes=[];
   if(ok){
     const grupos=(opc&&opc.maxBytes&&typeof EnvioContabilidad!=="undefined")?EnvioContabilidad.partir(archivos.map(x=>x.blob.size),opc.maxBytes):[archivos.map((x,i)=>i)];
@@ -4171,7 +4186,7 @@ async function descargarCicloCompleto(){
   const {lista,sinPdf,fueraDeRango}=BancoUtils.filtrarTerminadas(listaParaBajar(facturas),{desde:g.desde,hasta:g.hasta,sedeIds:sedesFiltro()});
   if(!lista.length){ res.textContent="No hay documentos con el proceso terminado"+textoRango(g.desde,g.hasta)+" (fecha de ingreso al ERP)."+(sinPdf?" ("+sinPdf+" sin PDF)":""); return; }
   const r=await bajarPdfsEnZip(lista,enCarpetaSede(BancoUtils.nombreArchivoCiclo),"ciclo_completo_"+etiquetaRango(g.desde,g.hasta)+".zip",res,
-    {extras:(ok)=>excelesPorSede(lista,ok,"CONTABILIDAD ciclo completo")});   // (28/12/2026) una carpeta por sede con su Excel
+    {extras:(ok)=>excelesPorSede(lista,ok,"CONTABILIDAD ciclo completo"),zipPorSede:true});   // (28/12/2026) una carpeta por sede con su Excel
   const nc=lista.filter(f=>f.tipo==="nota_credito").length;
   res.textContent=msgZip(r," Un PDF por documento"+(nc?" ("+nc+" nota(s) crédito)":"")+"."+(sinPdf?" ⚠️ "+sinPdf+" terminado(s) sin PDF en la web.":""));
 }
@@ -4186,7 +4201,7 @@ async function descargarSelladas(){
     const em=(f.emisor||"proveedor").replace(/[^\w\s\-]/g,"").trim().split(/\s+/).slice(0,3).join("_");
     return num+"_"+em;
   };
-  const r=await bajarPdfsEnZip(lista,enCarpetaSede(nombreSellada),"facturas_selladas_"+etiquetaRango(g.desde,g.hasta)+".zip",res);   // (28/12/2026) una carpeta por sede
+  const r=await bajarPdfsEnZip(lista,enCarpetaSede(nombreSellada),"facturas_selladas_"+etiquetaRango(g.desde,g.hasta)+".zip",res,{zipPorSede:true});   // (28/12/2026) una carpeta por sede
   res.textContent=msgZip(r);
 }
 // Exporta un Excel/CSV listo para contabilidad (SIIGO o cualquier ERP)
