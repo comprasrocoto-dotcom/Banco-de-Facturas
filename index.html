@@ -2497,7 +2497,7 @@ async function abrirAmarre(modo, id){
   amModo=modo; amId=id; amLineas={}; $("amErr").textContent=""; $("amBuscar").value="";
   if(modo==="pedido"){
     const p=pedidos.find(x=>x.id===id)||{};
-    if(typeof salmonExigir==="function"&&!(await salmonExigir(p,()=>abrirAmarre(modo,id)))) return;   // (28/12/2026) Malanga: salmon en filetes
+    if(typeof salmonExigir==="function"&&!(await salmonExigir(p,()=>abrirAmarre(modo,id)))) return;   // (28/12/2026) Malanga: salmon, atun y tilapia en unidades
     $("amTitulo").textContent="🔗 Facturas sin pedido — para amarrar al pedido "+(p.pedido_erp||p.numero||"");
     if(!facturas.length) await cargar();
     amDatos=facturas.filter(f=>!f.pedido_num && f.tipo==="factura");
@@ -2707,7 +2707,7 @@ async function amarrarConFactura(cufe){
   const pAntes=pedidos.find(x=>x.id===amId);
   if(bloquearSiYaAmarrado(pAntes)) return;
   if(bloquearFacturaConOtroPedido(facturas.find(x=>x.cufe===cufe),amId)) return;
-  if(typeof salmonExigir==="function"&&!(await salmonExigir(pAntes,()=>amarrarConFactura(cufe)))) return;   // (28/12/2026) Malanga: salmon en filetes
+  if(typeof salmonExigir==="function"&&!(await salmonExigir(pAntes,()=>amarrarConFactura(cufe)))) return;   // (28/12/2026) Malanga: salmon, atun y tilapia en unidades
   if(!(await revisarAmarreAntes(facturas.find(x=>x.cufe===cufe),pAntes))) return;   // (23/10/2026) ¿la factura es de este pedido?
   const fRec=fechaRecibidoPara(pAntes); if(!fRec) return;   // (06/10/2026) Fecha Recibido obligatoria
   const cc=centroCostoPara(pAntes,"amCentro"); if(cc===undefined) return;   // (09/10/2026) centro de costo (solo marcas que lo usan)
@@ -2724,7 +2724,7 @@ async function amarrarConPedido(pid){
   const pAntes=pedidos.find(x=>x.id===pid);
   if(bloquearSiYaAmarrado(pAntes)) return;
   if(bloquearFacturaConOtroPedido(facturas.find(x=>x.cufe===amId),pid)) return;
-  if(typeof salmonExigir==="function"&&!(await salmonExigir(pAntes,()=>amarrarConPedido(pid)))) return;   // (28/12/2026) Malanga: salmon en filetes
+  if(typeof salmonExigir==="function"&&!(await salmonExigir(pAntes,()=>amarrarConPedido(pid)))) return;   // (28/12/2026) Malanga: salmon, atun y tilapia en unidades
   if(!(await revisarAmarreAntes(facturas.find(x=>x.cufe===amId),pAntes))) return;   // (23/10/2026) ¿la factura es de este pedido?
   const fRec=fechaRecibidoPara(pAntes); if(!fRec) return;   // (06/10/2026) Fecha Recibido obligatoria
   const cc=centroCostoPara(pAntes,"amCC_"+pid); if(cc===undefined) return;   // (09/10/2026) centro de costo (solo marcas que lo usan)
