@@ -4099,12 +4099,12 @@ async function pdfDeFotoFactura(f){
 async function bajarPdfsEnZip(lista, nombreFn, nombreZip, res, opc){
   // (27/10/2026) opc.devolver: no descarga, devuelve los ZIP (partes) para mandarlos por CORREO; opc.maxBytes: parte el ZIP para que quepa en un correo
   const archivos=[];   // { nombre, blob } en el orden de la lista
-  const zip={ file:(nombre,blob)=>archivos.push({nombre,blob}) }; const usados=new Set(); let ok=0, conFoto=0; const fallidas=[], fallCufes=[];   // fallCufes: los que NO entraron al ZIP (16/10/2026)
+  const zip={ file:(nombre,blob)=>archivos.push({nombre,blob}) }; const usados=new Set(), okCufes=new Set(); let ok=0, conFoto=0; const fallidas=[], fallCufes=[];   // fallCufes: los que NO entraron al ZIP (16/10/2026)
   for(const f of lista){
     res.textContent="Preparando "+(ok+fallidas.length+1)+" de "+lista.length+"...";
     if(opc&&opc.foto&&f.archivo_recibo){   // (19/10/2026) contabilidad: la foto del pedido en vez del PDF de la DIAN
       const pf=await pdfDeFotoFactura(f);
-      if(pf){ zip.file(BancoUtils.nombreUnico(nombreFn(f),usados), pf); ok++; conFoto++; continue; }
+      if(pf){ zip.file(BancoUtils.nombreUnico(nombreFn(f),usados), pf); ok++; conFoto++; okCufes.add(f.cufe); continue; }
     }
     let blob=null;
     try{
@@ -4115,7 +4115,12 @@ async function bajarPdfsEnZip(lista, nombreFn, nombreZip, res, opc){
     // (13/10/2026) las cuentas de cobro son una FOTO: se convierte a PDF de una pagina (si no se puede, va como .jpg, nunca como un .pdf que no abre)
     const conv=await comoPdf(blob,f.archivo_pdf_sellado||f.archivo_pdf); blob=conv.blob;
     let nombreArch=nombreFn(f); if(conv.ext) nombreArch=nombreArch.replace(/\.pdf$/i,"."+conv.ext);
-    zip.file(BancoUtils.nombreUnico(nombreArch,usados), blob); ok++;
+    zip.file(BancoUtils.nombreUnico(nombreArch,usados), blob); ok++; okCufes.add(f.cufe);
+  }
+  // (28/12/2026) opc.extras(okCufes): archivos que van DENTRO del ZIP ademas de los PDF (el Excel de cada sede en su carpeta)
+  if(ok&&opc&&typeof opc.extras==="function"){
+    try{ if(res) res.textContent="Armando el Excel de cada sede..."; (await opc.extras(okCufes)||[]).forEach(x=>{ if(x&&x.blob) archivos.push({nombre:x.nombre,blob:x.blob}); }); }
+    catch(e){ console.warn("Excel dentro del ZIP:",e); }
   }
   const partes=[];
   if(ok){
@@ -4134,6 +4139,24 @@ async function bajarPdfsEnZip(lista, nombreFn, nombreZip, res, opc){
   }
   return {ok,fallidas,fallCufes,conFoto,partes};
 }
+// (28/12/2026) «a la hora de yo descargar esta informacion me salga siempre separadas toda la informacion de una sede en una sola
+// carpeta. Y tiene que ser en un archivo comprimido»: los ZIP grandes llevan una carpeta por sede y, dentro, el Excel de esa sede
+function carpetaSedeDe(f){
+  const n=((typeof sedes!=="undefined"?sedes:[]).find(x=>x.id===f.sede_id)||{}).nombre||"SIN SEDE";
+  return String(n).replace(/[<>:"\/\\|?*]/g,"").replace(/[. ]+$/,"").trim()||"SIN SEDE";
+}
+const enCarpetaSede=(fn)=>(f)=>carpetaSedeDe(f)+"/"+fn(f);
+// Excel de contabilidad de cada sede (en su carpeta) + el de todas las sedes (en la raiz); solo con los documentos que entraron al ZIP
+async function excelesPorSede(docs, okCufes, prefijo){
+  const l=docs.filter(f=>!okCufes||okCufes.has(f.cufe)), out=[], grupos=new Map();
+  l.forEach(f=>{const k=carpetaSedeDe(f); if(!grupos.has(k))grupos.set(k,[]); grupos.get(k).push(f);});
+  for(const [sd,fs] of grupos){
+    const x=await descargarContabilidad(fs,"x.xlsx",{devolver:true,porProveedor:true});
+    if(x&&x.blob) out.push({nombre:sd+"/CONTABILIDAD "+sd+".xlsx",blob:x.blob});
+  }
+  if(grupos.size>1){ const t=await descargarContabilidad(l,"x.xlsx",{devolver:true,porProveedor:true}); if(t&&t.blob) out.push({nombre:(prefijo||"CONTABILIDAD")+" (todas las sedes).xlsx",blob:t.blob}); }
+  return out;
+}
 const etiquetaRango=(desde,hasta)=>(desde||"inicio")+"_a_"+(hasta||BancoUtils.hoyColombia());
 const textoRango=(desde,hasta)=>desde||hasta?(" del "+(desde||"inicio")+" al "+(hasta||"hoy")):"";
 function msgZip(r,extra){
@@ -4147,7 +4170,8 @@ async function descargarCicloCompleto(){
   // credito, que no se sella), por FECHA DE INGRESO AL ERP (antes: solo selladas y por fecha de sello -> faltaban documentos)
   const {lista,sinPdf,fueraDeRango}=BancoUtils.filtrarTerminadas(listaParaBajar(facturas),{desde:g.desde,hasta:g.hasta,sedeIds:sedesFiltro()});
   if(!lista.length){ res.textContent="No hay documentos con el proceso terminado"+textoRango(g.desde,g.hasta)+" (fecha de ingreso al ERP)."+(sinPdf?" ("+sinPdf+" sin PDF)":""); return; }
-  const r=await bajarPdfsEnZip(lista,BancoUtils.nombreArchivoCiclo,"ciclo_completo_"+etiquetaRango(g.desde,g.hasta)+".zip",res);
+  const r=await bajarPdfsEnZip(lista,enCarpetaSede(BancoUtils.nombreArchivoCiclo),"ciclo_completo_"+etiquetaRango(g.desde,g.hasta)+".zip",res,
+    {extras:(ok)=>excelesPorSede(lista,ok,"CONTABILIDAD ciclo completo")});   // (28/12/2026) una carpeta por sede con su Excel
   const nc=lista.filter(f=>f.tipo==="nota_credito").length;
   res.textContent=msgZip(r," Un PDF por documento"+(nc?" ("+nc+" nota(s) crédito)":"")+"."+(sinPdf?" ⚠️ "+sinPdf+" terminado(s) sin PDF en la web.":""));
 }
@@ -4162,7 +4186,7 @@ async function descargarSelladas(){
     const em=(f.emisor||"proveedor").replace(/[^\w\s\-]/g,"").trim().split(/\s+/).slice(0,3).join("_");
     return num+"_"+em;
   };
-  const r=await bajarPdfsEnZip(lista,nombreSellada,"facturas_selladas_"+etiquetaRango(g.desde,g.hasta)+".zip",res);
+  const r=await bajarPdfsEnZip(lista,enCarpetaSede(nombreSellada),"facturas_selladas_"+etiquetaRango(g.desde,g.hasta)+".zip",res);   // (28/12/2026) una carpeta por sede
   res.textContent=msgZip(r);
 }
 // Exporta un Excel/CSV listo para contabilidad (SIIGO o cualquier ERP)
