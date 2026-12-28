@@ -12,6 +12,11 @@ var CONT_ENV = new Map(), CONT_LOTES = [], CONT_OK = false;
 // (supabase/contabilidad_envio_pedido.sql). Si despues llega su factura DIAN, esa factura se cuenta como YA ENVIADA (mismo lote).
 var CONT_PEDS = [], CONT_PED_OK = false;
 const contEsPed = (f) => !!(f && f._ped);
+// (28/12/2026) «las facturas me las saques en carpeta por cada sede»: dentro del ZIP cada PDF va en la carpeta de su sede
+function contNombreEnCarpeta(f) {
+  const sede = String(((typeof sedes !== 'undefined' ? sedes : []).find((x) => x.id === f.sede_id) || {}).nombre || 'SIN SEDE').replace(/[<>:"\/\\|?*]/g, '').replace(/[. ]+$/, '').trim() || 'SIN SEDE';
+  return sede + '/' + BancoUtils.nombreArchivoCiclo(f);
+}
 
 // documentos de la sede elegida; un analista con sedes asignadas, solo los de sus sedes (16/10/2026: el ZIP y el Excel salen de aqui)
 function contBase() {
@@ -259,12 +264,12 @@ async function contPrepBajar() {
   const res = $('envioRes') || $('resdesc'), b = $('btnEnvioBajar'); if (b) b.disabled = true;
   try {
     const hoy = BancoUtils.hoyColombia();
-    const r = await bajarPdfsEnZip(sel, BancoUtils.nombreArchivoCiclo, 'envio_contabilidad_' + hoy + '.zip', res, { foto: true });   // (19/10/2026) foto del pedido
+    const r = await bajarPdfsEnZip(sel, contNombreEnCarpeta, 'envio_contabilidad_' + hoy + '.zip', res, { foto: true });   // (28/12/2026) una carpeta por sede   // (19/10/2026) foto del pedido
     const fall = contFallReal(r.fallCufes, sel);
     if (fall.size) fall.forEach((c) => { CONT_PREP = EnvioContabilidad.marcar(CONT_PREP, c, false); });   // sin PDF: se desmarca (sigue pendiente)
     const enZip = sel.filter((f) => !fall.has(f.cufe));
     if (!enZip.length) { contPrepGuardar(); contPrepRefrescar(); const rr = $('envioRes'); if (rr) rr.textContent = 'No pude bajar ningún PDF: no hay nada para marcar.'; return; }
-    await descargarContabilidad(enZip, 'envio_contabilidad_' + hoy + '.xlsx');
+    await descargarContabilidad(enZip, 'envio_contabilidad_' + hoy + '.xlsx', { porProveedor: true });
     CONT_PREP = Object.assign({}, CONT_PREP, { bajado: true, firmaBajada: EnvioContabilidad.firma(enZip.map((f) => f.cufe)) });
     contPrepGuardar(); contPrepRefrescar();
     await contOrganizadoAviso(enZip, 'envio_contabilidad_' + hoy);   // (19/10/2026) + el Excel ORGANIZADO de Hiopos (sin doble trabajo)
@@ -290,8 +295,8 @@ async function rebajarLote(lote) {
   const docs = facturas.concat(CONT_PEDS).filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
   if (!docs.length) return;
   const res = $('envioRes') || $('resdesc');
-  const r = await bajarPdfsEnZip(docs, BancoUtils.nombreArchivoCiclo, 'envio_contabilidad_lote_' + lote + '.zip', res, { foto: true });
-  await descargarContabilidad(docs, 'envio_contabilidad_lote_' + lote + '.xlsx');
+  const r = await bajarPdfsEnZip(docs, contNombreEnCarpeta, 'envio_contabilidad_lote_' + lote + '.zip', res, { foto: true });
+  await descargarContabilidad(docs, 'envio_contabilidad_lote_' + lote + '.xlsx', { porProveedor: true });
   res.textContent = msgZip(r, ' Lote ' + lote + ' (solo para volver a mirarlo: no cambia nada).');
   await contOrganizadoAviso(docs, 'envio_contabilidad_lote_' + lote);
 }
