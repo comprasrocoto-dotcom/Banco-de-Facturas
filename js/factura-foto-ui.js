@@ -6,7 +6,7 @@
 // amarra al pedido. Si aun no esta en el banco, queda esperando y la base la amarra sola cuando llegue (trigger).
 // Logica pura en js/factura-foto.js. El QR se lee con el lector del navegador (BarcodeDetector) o con jsQR (sin IA).
 // (15/10/2026) tambien NOTA CREDITO, DEVOLUCION u OTRO documento (tipo) y la NOVEDAD al recibir (devolucion, faltante...)
-const FF = { pedido: null, foto: null, fotoUrl: null, cufe: null, guardando: false, porPedido: {}, tipo: 'factura' };
+const FF = { pedido: null, foto: null, fotoUrl: null, cufe: null, guardando: false, porPedido: {}, tipo: 'factura', ext: 'jpg' };
 
 function ffModal() {
   let m = document.getElementById('modalFF');
@@ -18,12 +18,12 @@ function ffModal() {
     <div class="mut" id="ffAyuda" style="margin-bottom:8px">Toma la foto de la factura donde se vean el número y el código QR. El sistema busca esa factura en el banco y la amarra a este pedido. Si todavía no está en el banco, se amarra sola cuando llegue.</div>
     <label id="ffTipoLbl" style="font-weight:700;display:block">Tipo de documento</label>
     <select id="ffTipo" style="margin:4px 0 8px" onchange="ffCambiarTipo(this.value)"></select>
-    <label style="font-weight:700">1. Foto del documento <span style="color:#b91c1c">*</span></label>
+    <label style="font-weight:700">1. Foto o PDF del documento <span style="color:#b91c1c">*</span></label>
     <div class="row" style="gap:8px;margin:4px 0">
       <button type="button" class="s" onclick="$('ffFotoCam').click()">📷 Tomar foto</button>
-      <button type="button" onclick="$('ffFoto').click()">📎 Subir foto</button></div>
+      <button type="button" onclick="$('ffFoto').click()" title="Una foto o el PDF de la factura">📎 Subir foto o PDF</button></div>
     <input type="file" id="ffFotoCam" accept="image/*" capture="environment" style="display:none" onchange="ffElegirFoto(this)">
-    <input type="file" id="ffFoto" accept="image/*" style="display:none" onchange="ffElegirFoto(this)">
+    <input type="file" id="ffFoto" accept="image/*,application/pdf,.pdf" style="display:none" onchange="ffElegirFoto(this)">
     <div id="ffFotoVista" style="margin:6px 0"></div>
     <div id="ffQR" class="mut" style="margin:4px 0"></div>
     <div class="row" style="gap:12px;align-items:flex-end;flex-wrap:wrap">
@@ -84,7 +84,7 @@ async function abrirFotoFactura(pedidoId, soloSoportes) {
   if (FF.baseNueva === false) tipos = tipos.filter(([t]) => t === 'factura');   // base sin factura_foto_documentos.sql
   if (!tipos.length) { alert('Esta opción todavía no está activa: falta actualizar la base de datos.'); return; }
   const m = ffModal();
-  FF.pedido = p; FF.foto = null; FF.cufe = null; FF.guardando = false;
+  FF.pedido = p; FF.foto = null; FF.ext = 'jpg'; FF.cufe = null; FF.guardando = false;
   if (FF.fotoUrl) { try { URL.revokeObjectURL(FF.fotoUrl); } catch (e) {} FF.fotoUrl = null; }
   $('ffFoto').value = ''; $('ffFotoCam').value = ''; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = ''; $('ffNumero').value = ''; $('ffErr').textContent = '';
   FF.numOk = null; if ($('ffRevisar')) { $('ffRevisar').innerHTML = ''; $('ffRevisar').dataset.fijo = ''; $('ffRevisar').dataset.num = ''; }
@@ -108,10 +108,22 @@ async function abrirFotoFactura(pedidoId, soloSoportes) {
 // la foto se reduce (lado mayor 1600 px, JPG) para subir rapido; el QR se busca en una copia mas grande (hasta 2400 px)
 async function ffElegirFoto(input) {
   const f = input.files && input.files[0];
-  FF.foto = null; FF.cufe = null; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = '';
+  FF.foto = null; FF.ext = 'jpg'; FF.cufe = null; $('ffFotoVista').innerHTML = ''; $('ffQR').innerHTML = '';
   if (!f) return;
-  if (!/^image\//.test(f.type)) { $('ffErr').textContent = 'El archivo no es una foto.'; return; }
+  // (28/12/2026) «ayudame para subir pdf tambien al banco de facturas»: tambien se acepta el PDF de la factura (como en cuenta de cobro).
+  // El PDF se guarda tal cual (sin escanear ni comprimir); no se lee el QR: la sede escribe el numero y se revisa igual que con la foto.
+  const esPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+  if (!esPdf && !/^image\//.test(f.type)) { $('ffErr').textContent = 'El archivo no es una foto ni un PDF.'; return; }
   if (FF.fotoUrl) { try { URL.revokeObjectURL(FF.fotoUrl); } catch (e) {} FF.fotoUrl = null; }
+  if (esPdf) {
+    if (f.size > 10 * 1024 * 1024) { $('ffErr').textContent = 'El PDF pesa más de 10 MB: súbelo más liviano o toma una foto.'; input.value = ''; return; }
+    FF.foto = f; FF.ext = 'pdf';
+    FF.fotoUrl = URL.createObjectURL(f);
+    $('ffFotoVista').innerHTML = `<span class="badge" style="font-size:13px">📄 ${escAg(f.name || 'factura.pdf')} · ${Math.max(1, Math.round(f.size / 1024))} KB</span> <a href="${FF.fotoUrl}" target="_blank" rel="noopener">ver</a>`;
+    $('ffErr').textContent = '';
+    if (FacturaFoto.requisitos(FF.tipo).qr) $('ffQR').innerHTML = '<span style="color:#92400e">Es un PDF: escribe el número de la ' + (FF.tipo === 'nota_credito' ? 'nota crédito' : 'factura') + ' como sale en el documento.</span>';
+    return;
+  }
   // (19/10/2026) ESCANEAR: la sede marca las 4 esquinas y la hoja queda derecha y en blanco y negro (js/escaner-ui.js).
   // El QR se sigue leyendo de la foto original (mas detalle).
   let escaneada = null;
@@ -174,7 +186,7 @@ async function ffGuardar() {
   const p = FF.pedido, err = $('ffErr'); err.textContent = '';
   const tipo = FF.tipo || 'factura', rq = FacturaFoto.requisitos(tipo), nom = ({ factura: 'factura', nota_credito: 'nota crédito', devolucion: 'devolución', otro: 'documento' })[tipo] || 'factura';
   const errores = [];
-  if (!FF.foto) errores.push('Toma la foto del documento.');
+  if (!FF.foto) errores.push('Toma la foto o sube el PDF del documento.');
   const num = FacturaFoto.numeroLimpio($('ffNumero').value);
   if (rq.numero && (!num || !/\d/.test(num))) errores.push('Escribe el número de la ' + nom + ' (como sale en el papel).');
   const vf = FechaRecibido.validar($('ffFecha').value, rq.fechaPedido ? p.fecha : null, FechaRecibido.hoyCO()); if (!vf.ok) errores.push(vf.error);
@@ -185,9 +197,9 @@ async function ffGuardar() {
   if (errores.length) { err.innerHTML = errores.map(escAg).join('<br>'); return; }
   if (!(await ffRevisarNumero(p, tipo, num, rq))) return;
   FF.guardando = true; $('ffGuardar').disabled = true; $('ffGuardar').textContent = 'Guardando...';
-  const ruta = FacturaFoto.rutaFoto(p, Date.now(), 'jpg');
+  const esPdf = FF.ext === 'pdf', ruta = FacturaFoto.rutaFoto(p, Date.now(), esPdf ? 'pdf' : 'jpg');
   try {
-    const up = await SB.storage.from('facturas').upload(ruta, FF.foto, { contentType: 'image/jpeg', upsert: false });
+    const up = await SB.storage.from('facturas').upload(ruta, FF.foto, { contentType: esPdf ? 'application/pdf' : 'image/jpeg', upsert: false });
     if (up.error) throw new Error('No pude subir la foto: ' + up.error.message);
     const base = { p_pedido_id: p.id, p_numero: num, p_foto: ruta, p_fecha_recibido: vf.fecha, p_cufe_qr: rq.qr ? FF.cufe : null, p_centro_costo: cc, p_recibido_por: recibe };
     let r = await SB.rpc('factura_foto_registrar', Object.assign({}, base, { p_tipo: tipo, p_novedad_tipo: vn.tipo, p_novedad: vn.texto }));
