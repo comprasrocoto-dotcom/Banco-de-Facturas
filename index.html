@@ -3890,6 +3890,12 @@ async function generarSellado(cufe,recibido,rutaFoto){
       try{
         const {data:sig2}=await SB.storage.from("facturas").createSignedUrl(rutaFoto,300);
         const bytes2=new Uint8Array(await (await fetch(sig2.signedUrl)).arrayBuffer());
+        // (28/12/2026) la sede puede subir el PDF de la factura en vez de la foto: sus paginas se pegan al final del sellado
+        if(bytes2[0]===0x25&&bytes2[1]===0x50&&bytes2[2]===0x44&&bytes2[3]===0x46){
+          const otro=await PDFDocument.load(bytes2,{ignoreEncryption:true});
+          (await doc.copyPages(otro,otro.getPageIndices())).forEach(pg=>doc.addPage(pg));
+          throw {yaPegado:true};
+        }
         const esPng = bytes2[0]===0x89 && bytes2[1]===0x50;
         const img = esPng ? await doc.embedPng(bytes2) : await doc.embedJpg(bytes2);
         const pg = doc.addPage([img.width, img.height]);
@@ -3898,7 +3904,7 @@ async function generarSellado(cufe,recibido,rutaFoto){
         pg.drawRectangle({x:0,y:0,width:img.width,height:alto,color:rgb(0.94,0.99,0.95),opacity:0.95});
         pg.drawText("Recibo firmado  ·  "+(recibido||"")+"  ·  Factura "+num+"  ·  "+fecha,
           {x:12,y:alto*0.35,size:Math.min(11,alto*0.30),font:bold,color:rgb(0.08,0.40,0.16)});
-      }catch(e){ console.warn("no pude pegar la foto al PDF:",e); }
+      }catch(e){ if(!(e&&e.yaPegado)) console.warn("no pude pegar la foto al PDF:",e); }
     }
     const out=await doc.save();
     const path=f.archivo_pdf.split("/")[0]+"/"+f.cufe+"_SELLADA.pdf";
@@ -4321,8 +4327,31 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
     const tR=wsR.addRow(['TOTAL','',filas1.length,...[iB,iI,iT].map(i=>Math.round(filas1.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100),'']); tR.font={bold:true};
     encabezar(wsR,'FF0F766E');
     [42,14,12,16,12,16,32].forEach((w,i)=>{wsR.getColumn(i+1).width=w; if(i>=3&&i<=5)wsR.getColumn(i+1).numFmt='#,##0';});
-    // el resumen queda de segundo (despues de «Contabilidad»)
-    const ord=wb.worksheets.slice().sort((a,b)=>a.orderNo-b.orderNo); ord.splice(ord.indexOf(wsR),1); ord.splice(1,0,wsR); ord.forEach((w,i)=>{w.orderNo=i;});
+    // (28/12/2026) «el Excel tambien separado por sede»: «Resumen por sede» y una hoja «SEDE ...» por cada sede
+    const iS=COLS.indexOf('Sede'), iPr=iP, porSede=new Map();
+    filas1.forEach(r=>{const k=String(r[iS]||'').trim()||'SIN SEDE'; if(!porSede.has(k))porSede.set(k,[]); porSede.get(k).push(r);});
+    const wsS=wb.addWorksheet('Resumen por sede',{views:[{state:'frozen',ySplit:1}]});
+    wsS.addRow(['Sede','Documentos','Proveedores','Base','IVA','Total','Hoja']);
+    const hojasSede=[];
+    for(const sd of [...porSede.keys()].sort((a,b)=>a.localeCompare(b,'es'))){
+      const fs=porSede.get(sd).slice().sort((a,b)=>String(a[iPr]).localeCompare(String(b[iPr]),'es')), sum=(i)=>Math.round(fs.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100;
+      const n=nombreHoja('SEDE '+sd);
+      const r=wsS.addRow([sd,fs.length,new Set(fs.map(x=>x[iPr])).size,sum(iB),sum(iI),sum(iT),n]);
+      r.getCell(7).value={text:n,hyperlink:"#'"+n.replace(/'/g,"''")+"'!A1"}; r.getCell(7).font={color:{argb:'FF1D4ED8'},underline:true};
+      const ws=wb.addWorksheet(n,{views:[{state:'frozen',ySplit:1}]}); hojasSede.push(ws);
+      ws.addRow(COLS); fs.forEach(x=>ws.addRow(x));
+      const tot=new Array(COLS.length).fill(''); tot[0]='TOTAL'; tot[iB]=sum(iB); tot[iI]=sum(iI); tot[iT]=sum(iT);
+      ws.addRow(tot).font={bold:true};
+      encabezar(ws,'FFB45309');
+      COLS.forEach((c,i)=>{const col=ws.getColumn(i+1);if(/^(Base|IVA|Total)$/.test(c))col.numFmt='#,##0';col.width=Math.max(c.length+2,16);});
+      ws.autoFilter={from:{row:1,column:1},to:{row:1,column:COLS.length}};
+    }
+    const tS=wsS.addRow(['TOTAL',filas1.length,'',...[iB,iI,iT].map(i=>Math.round(filas1.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100),'']); tS.font={bold:true};
+    encabezar(wsS,'FFB45309');
+    [28,12,12,16,12,16,30].forEach((w,i)=>{wsS.getColumn(i+1).width=w; if(i>=3&&i<=5)wsS.getColumn(i+1).numFmt='#,##0';});
+    // orden: Contabilidad, Resumen por sede, hojas de sede, Resumen por proveedor, (Detalle, Resumen por centro), hojas de proveedor
+    const ord=wb.worksheets.slice().sort((a,b)=>a.orderNo-b.orderNo).filter(w=>w!==wsR&&w!==wsS&&!hojasSede.includes(w));
+    ord.splice(1,0,wsS,...hojasSede,wsR); ord.forEach((w,i)=>{w.orderNo=i;});
   }
   // Descargar
   const buf=await wb.xlsx.writeBuffer();
