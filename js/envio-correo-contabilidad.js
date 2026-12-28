@@ -70,7 +70,7 @@ async function contArmarPaquete(docs, res) {
   const enZip = docs.filter((f) => !fall.has(f.cufe));
   if (!enZip.length) throw new Error('no pude bajar ningún PDF de estos documentos');
   res.textContent = 'Armando el Excel de contabilidad...';
-  const x1 = await descargarContabilidad(enZip, 'contabilidad.xlsx', { devolver: true, numeros });
+  const x1 = await descargarContabilidad(enZip, 'contabilidad.xlsx', { devolver: true, numeros, porProveedor: true });
   if (!x1 || !x1.blob) throw new Error('no pude armar el Excel de contabilidad');
   let x2 = null;
   try { res.textContent = 'Armando el Excel organizado de Hiopos...'; x2 = await contOrganizadoHiopos(enZip, 'envio', { devolver: true, numeros }); } catch (e) { x2 = null; }
