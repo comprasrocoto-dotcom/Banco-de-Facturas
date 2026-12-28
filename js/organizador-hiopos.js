@@ -242,20 +242,21 @@
   }
   // filas del Organizador vs registros de la DIAN -> { porFila: Map(fila -> {campos, factura}), comparadas, sinFactura, ambiguas }
   // Se empareja por Su Doc = Prefijo+Folio; si hay varias facturas con ese numero (otro proveedor), por el nombre del proveedor.
-  function compararConDian(filas, registros) {
+  function compararConDian(filas, registros, docAlterno) {   // docAlterno: Map(fila -> N° de factura) sacado del envio del Banco (27/12/2026)
     const por = new Map();
     for (const d of registros || []) (por.get(d.doc) || por.set(d.doc, []).get(d.doc)).push(d);
     const porIng = new Map();   // (27/12/2026) Excel del Banco: por N° de ingreso del ERP
     for (const d of registros || []) if (d.ingreso) (porIng.get(d.ingreso) || porIng.set(d.ingreso, []).get(d.ingreso)).push(d);
-    const porFila = new Map(), usados = new Set(); let comparadas = 0, sinFactura = 0, ambiguas = 0, porIngreso = 0;
+    const porFila = new Map(), usados = new Set(), parFila = new Map(); let comparadas = 0, sinFactura = 0, ambiguas = 0, porIngreso = 0;
     for (const x of filas || []) {
       const v = x.v, li = v.INGRESO ? porIng.get(alnum(v.INGRESO)) || [] : [];
       let l = li.length === 1 ? li : por.get(alnum(v['Su Doc'])) || [];
       if (li.length === 1) porIngreso++;
+      if (!l.length && docAlterno && docAlterno.get(x.fila)) { l = por.get(alnum(docAlterno.get(x.fila))) || []; if (l.length) porIngreso++; }
       if (l.length > 1) { const p = l.filter((d) => parecido(d.emisor, v.Contacto) >= 0.5); l = p.length ? p : l; }
       if (!l.length) { sinFactura++; continue; }
       if (l.length > 1) { ambiguas++; continue; }
-      const f = l[0]; comparadas++; usados.add(f);
+      const f = l[0]; comparadas++; usados.add(f); parFila.set(x.fila, f);
       const ab = (n) => Math.abs(Number(n) || 0);
       const hB = ab(v.Base), hI = ab(v.Impuestos), hT = Math.round((hB + hI) * 100) / 100;
       const campos = [];
@@ -265,7 +266,7 @@
       if (campos.length) porFila.set(x.fila, { campos, factura: f });
     }
     const noEnHiopos = (registros || []).filter((d) => !usados.has(d));   // (27/12/2026) estan en el archivo cargado pero no en el de Hiopos
-    return { porFila, comparadas, sinFactura, ambiguas, porIngreso, noEnHiopos };
+    return { porFila, comparadas, sinFactura, ambiguas, porIngreso, noEnHiopos, parFila };
   }
   const pesos = (n) => '$ ' + Math.round(Number(n) || 0).toLocaleString('es-CO');
   // texto de la alerta: "Base: Hiopos $ 409.103 · factura $ 397.023 | Impuestos: ... (IVA $ 16.668 + IBUA $ 3.888)"
