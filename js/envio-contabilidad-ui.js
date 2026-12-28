@@ -264,7 +264,8 @@ async function contPrepBajar() {
   const res = $('envioRes') || $('resdesc'), b = $('btnEnvioBajar'); if (b) b.disabled = true;
   try {
     const hoy = BancoUtils.hoyColombia();
-    const r = await bajarPdfsEnZip(sel, contNombreEnCarpeta, 'envio_contabilidad_' + hoy + '.zip', res, { foto: true });   // (28/12/2026) una carpeta por sede   // (19/10/2026) foto del pedido
+    const r = await bajarPdfsEnZip(sel, contNombreEnCarpeta, 'envio_contabilidad_' + hoy + '.zip', res, { foto: true,
+      extras: (ok) => (typeof excelesPorSede === 'function' ? excelesPorSede(sel, new Set([...ok, ...sel.filter((f) => contEsPed(f) && !f.archivo_recibo).map((f) => f.cufe)]), 'envio_contabilidad_' + hoy) : []) });   // (28/12/2026) el Excel de cada sede en su carpeta   // (28/12/2026) una carpeta por sede   // (19/10/2026) foto del pedido
     const fall = contFallReal(r.fallCufes, sel);
     if (fall.size) fall.forEach((c) => { CONT_PREP = EnvioContabilidad.marcar(CONT_PREP, c, false); });   // sin PDF: se desmarca (sigue pendiente)
     const enZip = sel.filter((f) => !fall.has(f.cufe));
@@ -295,7 +296,8 @@ async function rebajarLote(lote) {
   const docs = facturas.concat(CONT_PEDS).filter((f) => { const e = CONT_ENV.get(f.cufe); return e && e.lote === lote; });
   if (!docs.length) return;
   const res = $('envioRes') || $('resdesc');
-  const r = await bajarPdfsEnZip(docs, contNombreEnCarpeta, 'envio_contabilidad_lote_' + lote + '.zip', res, { foto: true });
+  const r = await bajarPdfsEnZip(docs, contNombreEnCarpeta, 'envio_contabilidad_lote_' + lote + '.zip', res, { foto: true,
+    extras: (ok) => (typeof excelesPorSede === 'function' ? excelesPorSede(docs, new Set([...ok, ...docs.filter((f) => contEsPed(f) && !f.archivo_recibo).map((f) => f.cufe)]), 'envio_contabilidad_lote_' + lote) : []) });
   await descargarContabilidad(docs, 'envio_contabilidad_lote_' + lote + '.xlsx', { porProveedor: true });
   res.textContent = msgZip(r, ' Lote ' + lote + ' (solo para volver a mirarlo: no cambia nada).');
   await contOrganizadoAviso(docs, 'envio_contabilidad_lote_' + lote);
