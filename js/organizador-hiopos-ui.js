@@ -10,7 +10,7 @@
 // pinta el modulo en su contenedor (#hioposRaiz)
 function orgHPintar() { const c = document.getElementById('hioposRaiz'); if (c) pintarOrganizadorHiopos(c); }
 let orgH = { nombre: '', lectura: null, reglas: new Map(), cargadas: false, ver: 'documentos', q: '', error: '', procesando: false,
-  dian: null, dianNombre: '', dianError: '', dianFormato: '', dianSoloTotal: false, banco: null, bancoError: '', correcciones: new Map(), huella: '', yaOrganizado: null,
+  dian: null, dianNombre: '', dianError: '', dianFormato: '', dianSoloTotal: false, envio: null, envioNombre: '', envioError: '', envioSoloTotal: false, banco: null, bancoError: '', correcciones: new Map(), huella: '', yaOrganizado: null,
   ejecuciones: [], verReglas: false, historial: [] };
 const orgHUsuario = () => (perfil && perfil.nombre) || (usuario && usuario.email) || null;
 
@@ -27,15 +27,55 @@ async function orgHCargarReglas() {
   orgH.cargadas = true;
 }
 // Evidencia del Banco de Facturas (una vez): numeros de factura electronica con su emisor/NIT y los proveedores conocidos (nombre -> NIT)
+// (27/12/2026) «dejame abrir desde aca el PDF y la foto de la factura»: cada documento de Hiopos se busca en el Banco por su N° de
+// ingreso del ERP (FCRC / 6206 = FCRC6206) o por el N° de factura; botones 📄 (PDF de la DIAN) y 📸 (foto que subio la sede).
+const orgHAln = (t) => String(t == null ? '' : t).toUpperCase().replace(/[^A-Z0-9]/g, '');
+let orgHIdx = null;
+function orgHBancoDe(z, C) {
+  const b = orgH.banco; if (!b || !b.facturas.length) return null;
+  if (!orgHIdx || orgHIdx.b !== b) {
+    const ing = new Map(), doc = new Map();
+    b.facturas.forEach((f) => { if (!f.cufe) return; if (f.num_ingreso) ing.set(orgHAln(f.num_ingreso), f);
+      const d = orgHAln(f.documento || ((f.prefijo || '') + (f.folio || ''))); if (d) (doc.get(d) || doc.set(d, []).get(d)).push(f); });
+    orgHIdx = { b, ing, doc };
+  }
+  const v = z.v || {}, porIng = v.INGRESO ? orgHIdx.ing.get(orgHAln(v.INGRESO)) : null;
+  if (porIng) return porIng;
+  const par = C && C.parFila ? C.parFila.get(z.fila) : null;
+  for (const d of [par && par.doc, v['Su Doc']]) { const l = d ? orgHIdx.doc.get(orgHAln(d)) || [] : []; if (l.length === 1) return l[0]; }
+  return null;
+}
+function orgHBotonesFactura(z, C) {
+  const f = orgHBancoDe(z, C), v = z.v || {}, ing = escAg(String(v.INGRESO || '')).replace(/'/g, '');
+  if (!f) return v.INGRESO ? `<button class="s" style="padding:1px 7px" title="Buscar la foto del pedido con este ingreso" onclick="orgHVerFoto('', '', '${ing}')">📸</button>` : '';
+  return (f.archivo_pdf ? `<button class="s" style="padding:1px 7px" title="PDF de la factura" onclick="verPdfArchivo('${escAg(f.archivo_pdf)}')">📄</button> ` : '')
+    + `<button class="s" style="padding:1px 7px" title="Foto de la factura que subió la sede" onclick="orgHVerFoto('${escAg(f.cufe)}', '${escAg(f.archivo_recibo || '')}', '${ing}')">📸</button>`;
+}
+async function orgHVerFoto(cufe, recibo, ingreso) {
+  if (recibo) return verPdfArchivo(recibo);
+  try {
+    let ps = [];
+    if (cufe) { const r = await SB.from('pedidos').select('id').eq('factura_cufe', cufe).limit(5); ps = r.data || []; }
+    if (!ps.length && ingreso) {
+      const r = await SB.from('pedidos').select('id,pedido_erp').ilike('pedido_erp', '%' + orgHAln(ingreso).replace(/^([A-Z]+)/, '$1%') + '%').limit(20);
+      ps = (r.data || []).filter((p) => orgHAln(p.pedido_erp) === orgHAln(ingreso));
+    }
+    if (ps.length) {
+      const r = await SB.from('factura_foto').select('foto,id').in('pedido_id', ps.map((p) => p.id)).not('foto', 'is', null).order('id', { ascending: false }).limit(1);
+      if (r.data && r.data[0]) return verPdfArchivo(r.data[0].foto);
+    }
+    alert('Esta factura no tiene foto subida por la sede.');
+  } catch (e) { alert('No pude buscar la foto: ' + e.message); }
+}
 async function orgHCargarBanco() {
   if (orgH.banco) return orgH.banco;
   const facturas = [], proveedores = [];
   try {
     for (let d = 0; ; d += 1000) {
       // (13/10/2026) con tipo y N° de ingreso: las cuentas de cobro subidas con foto se reconocen solas (no son factura electronica)
-      const { data, error } = await SB.from('facturas').select('documento,prefijo,folio,emisor,nit_emisor,tipo,num_ingreso').order('cufe').range(d, d + 999);
+      const { data, error } = await SB.from('facturas').select('cufe,documento,prefijo,folio,emisor,nit_emisor,tipo,num_ingreso,archivo_pdf,archivo_recibo').order('cufe').range(d, d + 999);
       if (error) throw new Error(error.message);
-      (data || []).forEach((f) => { facturas.push({ documento: f.documento, prefijo: f.prefijo, folio: f.folio, emisor: f.emisor, nit: f.nit_emisor, tipo: f.tipo, num_ingreso: f.num_ingreso, fuente: 'el Banco de Facturas' }); proveedores.push({ nombre: f.emisor, nit: f.nit_emisor }); });
+      (data || []).forEach((f) => { facturas.push({ cufe: f.cufe, archivo_pdf: f.archivo_pdf, archivo_recibo: f.archivo_recibo, documento: f.documento, prefijo: f.prefijo, folio: f.folio, emisor: f.emisor, nit: f.nit_emisor, tipo: f.tipo, num_ingreso: f.num_ingreso, fuente: 'el Banco de Facturas' }); proveedores.push({ nombre: f.emisor, nit: f.nit_emisor }); });
       if (!data || data.length < 1000) break;
     }
     const { data: pv } = await SB.from('proveedores').select('nit,razon_social,nombre_comercial').limit(5000);
@@ -51,15 +91,20 @@ const orgHReglasLista = () => [...orgH.reglas.values()];
 function orgHCalcular() {
   if (!orgH.lectura) return null;
   const banco = orgH.banco || { facturas: [], proveedores: [] };
-  const dianFacturas = (orgH.dian || []).map((d) => ({ doc: d.doc, documento: d.documento, emisor: d.emisor, nit: d.nit, tipo: d.tipo, num_ingreso: d.num_ingreso, fuente: d.fuente || 'el reporte de la DIAN' }));
+  const dianFacturas = [...(orgH.dian || []), ...(orgH.envio || [])].map((d) => ({ doc: d.doc, documento: d.documento, emisor: d.emisor, nit: d.nit, tipo: d.tipo, num_ingreso: d.num_ingreso, fuente: d.fuente || 'el reporte de la DIAN' }));
   const evidencia = OrganizadorHiopos.armarEvidencia({ facturas: [...banco.facturas, ...dianFacturas], proveedores: banco.proveedores });
   orgH.evidencia = evidencia;   // (26/10/2026) la hoja contable saca de aqui el NIT de cada proveedor (nombre -> NIT)
   const cl = OrganizadorHiopos.clasificar(orgH.lectura.filas, orgHReglasLista(), evidencia, orgH.correcciones);
   // (09/10/2026) base, impuesto y total contra la factura (reporte de la DIAN), si se cargo
-  const comparacion = orgH.dian ? OrganizadorHiopos.compararConDian(orgH.lectura.filas, orgH.dian) : null;
+  // (27/12/2026) BASE e IMPUESTO solo salen del reporte de la DIAN (el Banco no guarda la base real de la factura). El Excel de envio a
+  // contabilidad del Banco va aparte: cruza por N° de ingreso del ERP y compara el TOTAL. Si solo esta el envio, es la comparacion.
+  const cruce = orgH.envio ? OrganizadorHiopos.compararConDian(orgH.lectura.filas, orgH.envio) : null;
+  // con los dos: si el Su Doc de Hiopos no aparece en la DIAN, se busca con el N° de factura del envio (cruzado por el N° de ingreso)
+  const alterno = cruce ? new Map([...cruce.parFila].map(([k, r]) => [k, r.doc])) : null;
+  const comparacion = orgH.dian ? OrganizadorHiopos.compararConDian(orgH.lectura.filas, orgH.dian, alterno) : cruce;
   // (10/10/2026) hoja contable (js/hoja-contable-ui.js): null hasta que carguen el catalogo y los pedidos
   const contable = typeof orgHContableCalcular === 'function' ? orgHContableCalcular(cl) : null;
-  return { cl, R: OrganizadorHiopos.resumen(orgH.lectura, cl), comparacion, contable };
+  return { cl, R: OrganizadorHiopos.resumen(orgH.lectura, cl), comparacion, cruce, contable };
 }
 async function orgHHuella(buf) {
   try { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join(''); }
@@ -109,25 +154,36 @@ async function orgHArchivo(input) {
 }
 
 // (09/10/2026) reporte de la DIAN (Excel o CSV) -> orgH.dian (registros con total, impuestos y base de cada factura)
+async function orgHLeerAoa(f) {
+  const buf = await f.arrayBuffer();
+  if (/\.(csv|txt)$/i.test(f.name)) {
+    let texto = new TextDecoder('utf-8').decode(buf);
+    if (texto.includes('�')) texto = new TextDecoder('windows-1252').decode(buf);
+    return OrganizadorHiopos.leerCsv(texto);
+  }
+  const wb = XLSX.read(buf, { type: 'array' });
+  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+}
+// (27/12/2026) los dos archivos van en su propio lugar: el de la DIAN (base, impuesto y total) y el envio a contabilidad del Banco
+// (cruce por N° de ingreso). Si cargan el envio en el boton de la DIAN, se pone solo en su lugar (y al reves).
+function orgHGuardarLeido(d, nombre) {
+  if (d.formato === 'banco') { orgH.envio = d.registros; orgH.envioNombre = nombre; orgH.envioSoloTotal = !!d.soloTotal; orgH.envioError = ''; }
+  else { orgH.dian = d.registros; orgH.dianNombre = nombre; orgH.dianFormato = 'dian'; orgH.dianError = ''; }
+  if (orgH.lectura) orgH.ver = 'dif';
+}
 async function orgHDian(input) {
   const f = input.files && input.files[0]; if (!f) return;
-  orgH.dianError = ''; orgH.dian = null; orgH.dianNombre = f.name;
-  try {
-    const buf = await f.arrayBuffer();
-    let aoa;
-    if (/\.(csv|txt)$/i.test(f.name)) {
-      let texto = new TextDecoder('utf-8').decode(buf);
-      if (texto.includes('�')) texto = new TextDecoder('windows-1252').decode(buf);
-      aoa = OrganizadorHiopos.leerCsv(texto);
-    } else {
-      const wb = XLSX.read(buf, { type: 'array' });
-      aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
-    }
-    const d = OrganizadorHiopos.leerDian(aoa);
-    if (d.error) throw new Error(d.error);
-    orgH.dian = d.registros; orgH.dianFormato = d.formato || 'dian'; orgH.dianSoloTotal = !!d.soloTotal;
-    if (orgH.lectura) orgH.ver = 'dif';
-  } catch (e) { orgH.dianError = e.message; }
+  orgH.dianError = '';
+  try { const d = OrganizadorHiopos.leerDian(await orgHLeerAoa(f)); if (d.error) throw new Error(d.error); orgHGuardarLeido(d, f.name); }
+  catch (e) { orgH.dianError = e.message; }
+  input.value = '';
+  orgHPintar();
+}
+async function orgHEnvio(input) {
+  const f = input.files && input.files[0]; if (!f) return;
+  orgH.envioError = '';
+  try { const d = OrganizadorHiopos.leerDian(await orgHLeerAoa(f)); if (d.error) throw new Error(d.error); orgHGuardarLeido(d, f.name); }
+  catch (e) { orgH.envioError = e.message; }
   input.value = '';
   orgHPintar();
 }
@@ -272,8 +328,11 @@ function pintarOrganizadorHiopos(c) {
     <label class="s" style="display:inline-block;cursor:pointer;padding:8px 14px;border-radius:8px;background:#0f766e;color:#fff;font-weight:700">📂 Cargar Excel o CSV de Hiopos<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="orgHArchivo(this)"></label>
     ${orgH.nombre ? `<span class="mut" style="margin-left:8px">${escAg(orgH.nombre)}</span>` : ''}
     <div style="margin-top:8px"><label class="s" style="display:inline-block;cursor:pointer;padding:6px 12px;border-radius:8px;background:#1e3a8a;color:#fff;font-weight:700">📄 Cargar reporte de la DIAN<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="orgHDian(this)"></label>
-      <span class="mut" style="margin-left:8px">${orgH.dianNombre ? escAg(orgH.dianNombre) + (orgH.dian ? ' · ' + orgH.dian.length + (orgH.dianFormato === 'banco' ? ' documentos del envío a contabilidad (Banco)' : ' facturas recibidas') : '') : 'Identifica las facturas electrónicas y compara la base, el impuesto y el total con cada factura.'}</span>
+      <span class="mut" style="margin-left:8px">${orgH.dianNombre ? escAg(orgH.dianNombre) + (orgH.dian ? ' · ' + orgH.dian.length + ' facturas recibidas' : '') : 'Identifica las facturas electrónicas y compara la base, el impuesto y el total con cada factura.'}</span>
       ${orgH.dianError ? `<div class="err" style="margin-top:6px">${escAg(orgH.dianError)}</div>` : ''}</div>
+    <div style="margin-top:8px"><label class="s" style="display:inline-block;cursor:pointer;padding:6px 12px;border-radius:8px;background:#7c3aed;color:#fff;font-weight:700">🔗 Cargar envío a contabilidad (Banco)<input type="file" accept=".xlsx,.xls,.csv" style="display:none" onchange="orgHEnvio(this)"></label>
+      <span class="mut" style="margin-left:8px">${orgH.envioNombre ? escAg(orgH.envioNombre) + (orgH.envio ? ' · ' + orgH.envio.length + ' documentos' : '') : 'El Excel «envio_contabilidad» del Banco: cruza cada documento por su N° de ingreso del ERP.'}</span>
+      ${orgH.envioError ? `<div class="err" style="margin-top:6px">${escAg(orgH.envioError)}</div>` : ''}</div>
     ${orgH.error ? `<div class="err" style="margin-top:8px">${escAg(orgH.error)}</div>` : ''}
     <div style="margin-top:8px"><button class="s" onclick="orgHVerReglas()">${orgH.verReglas ? 'Ocultar' : '⚙️ Ver'} reglas guardadas (${orgH.reglas.size})</button></div></div>`;
   if (orgH.verReglas) h += orgHPanelReglas();
@@ -300,14 +359,17 @@ function pintarOrganizadorHiopos(c) {
     const C = x.comparacion, n = C.porFila.size;
     const conDif = x.cl.documentos.filter((z) => C.porFila.has(z.fila));
     h += n ? `<div class="err" style="padding:10px 12px;border:2px solid #b91c1c;border-radius:9px;background:#fef2f2"><b>⚠️ ${n} documento(s) con BASE, IMPUESTO o TOTAL distinto a la factura: modifícalos en Hiopos.</b>
-        <div style="margin-top:6px;font-weight:400">${conDif.slice(0, 15).map((z) => `• <b>${escAg(z.v.INGRESO || '')}</b> ${escAg(z.v['Su Doc'])} · ${escAg(z.v.Contacto)}: ${escAg(OrganizadorHiopos.textoDiferencia(C.porFila.get(z.fila)))}`).join('<br>')}${n > 15 ? `<br>… y ${n - 15} más (en la vista "≠ Factura" y en el Excel)` : ''}</div></div>`
-      : `<div class="mut" style="color:#166534">✅ ${orgH.dianSoloTotal ? 'Total igual' : 'Base, impuesto y total iguales'} a la factura en los ${C.comparadas} documento(s) que están en ${orgH.dianFormato === 'banco' ? 'el envío a contabilidad' : 'el reporte de la DIAN'}.</div>`;
-    if (orgH.dianFormato === 'banco') {   // (27/12/2026) cruce con el Excel de envio a contabilidad del Banco
-      h += `<div class="mut">🔗 Cruce con el envío a contabilidad: <b>${C.comparadas}</b> documento(s) de Hiopos encontrados (${C.porIngreso} por el N° de ingreso del ERP, ${C.comparadas - C.porIngreso} por el N° de factura)${orgH.dianSoloTotal ? '. El archivo no trae IVA: solo se comparó el TOTAL' : ''}.</div>`;
-      if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) de Hiopos NO están en el envío a contabilidad.</div>`;
-      if (C.noEnHiopos.length) h += `<div class="err">${C.noEnHiopos.length} documento(s) del envío a contabilidad NO están en el archivo de Hiopos: ${C.noEnHiopos.slice(0, 12).map((d) => `<b>${escAg(d.num_ingreso || '')}</b> ${escAg(d.documento)} · ${escAg(d.emisor)}`).join(' · ')}${C.noEnHiopos.length > 12 ? ' … y ' + (C.noEnHiopos.length - 12) + ' más' : ''}</div>`;
-    } else if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) no están en el reporte de la DIAN (no se pudieron comparar).</div>`;
+        <div style="margin-top:6px;font-weight:400">${conDif.slice(0, 15).map((z) => `• <b>${escAg(z.v.INGRESO || '')}</b> ${escAg(z.v['Su Doc'])} · ${escAg(z.v.Contacto)}: ${escAg(OrganizadorHiopos.textoDiferencia(C.porFila.get(z.fila)))} ${orgHBotonesFactura(z, C)}`).join('<br>')}${n > 15 ? `<br>… y ${n - 15} más (en la vista "≠ Factura" y en el Excel)` : ''}</div></div>`
+      : `<div class="mut" style="color:#166534">✅ ${orgH.dian ? 'Base, impuesto y total iguales' : 'Total igual'} a la factura en los ${C.comparadas} documento(s) que están en ${orgH.dian ? 'el reporte de la DIAN' : 'el envío a contabilidad'}.</div>`;
+    if (!orgH.dian) h += `<div class="err" style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;padding:8px 12px;border-radius:9px">⚠️ Para ver las diferencias de <b>BASE</b> e <b>IMPUESTO</b> carga también el <b>reporte de la DIAN</b> (botón azul). El envío a contabilidad del Banco no trae la base real de cada factura: con él solo se compara el TOTAL.</div>`;
+    else if (C.sinFactura) h += `<div class="mut">${C.sinFactura} documento(s) no están en el reporte de la DIAN (no se pudieron comparar).</div>`;
     if (C.ambiguas) h += `<div class="mut">${C.ambiguas} documento(s) con el mismo número en varias facturas de la DIAN: no se compararon.</div>`;
+  }
+  if (x.cruce) {   // (27/12/2026) cruce con el Excel de envio a contabilidad del Banco (por N° de ingreso del ERP)
+    const E = x.cruce, dif = x.cl.documentos.filter((z) => E.porFila.has(z.fila));
+    h += `<div class="mut" style="margin-top:6px">🔗 <b>Cruce con el envío a contabilidad:</b> ${E.comparadas} documento(s) de Hiopos encontrados (${E.porIngreso} por el N° de ingreso del ERP, ${E.comparadas - E.porIngreso} por el N° de factura).${E.sinFactura ? ` ${E.sinFactura} de Hiopos NO están en el envío.` : ''}</div>`;
+    if (orgH.dian && dif.length) h += `<div class="err">Total distinto entre Hiopos y el envío en ${dif.length} documento(s): ${dif.slice(0, 12).map((z) => `<b>${escAg(z.v.INGRESO || '')}</b> ${escAg(z.v['Su Doc'])} · ${escAg(OrganizadorHiopos.textoDiferencia(E.porFila.get(z.fila)))}`).join(' · ')}${dif.length > 12 ? ' … y ' + (dif.length - 12) + ' más' : ''}</div>`;
+    if (E.noEnHiopos.length) h += `<div class="err">${E.noEnHiopos.length} documento(s) del envío a contabilidad NO están en el archivo de Hiopos: ${E.noEnHiopos.slice(0, 12).map((d) => `<b>${escAg(d.num_ingreso || '')}</b> ${escAg(d.documento)} · ${escAg(d.emisor)}`).join(' · ')}${E.noEnHiopos.length > 12 ? ' … y ' + (E.noEnHiopos.length - 12) + ' más' : ''}</div>`;
   }
   if (L.faltan.length) h += `<div class="err">Faltan columnas en el archivo: <b>${escAg(L.faltan.join(', '))}</b>. Esas celdas quedan vacías (no se inventan).</div>`;
   // INGRESO (el FC de Hiopos) y DETALLE: de donde salieron y cuantos quedaron vacios
@@ -344,9 +406,9 @@ function pintarOrganizadorHiopos(c) {
   else { filas = x.cl.documentos; titulo = 'Documentos'; }
   const conMotivo = ['revision', 'errores', 'dif'].includes(ver), esDocs = !['revision', 'errores', 'dif', 'cm', 'cc'].includes(ver);
   const cols = ['Fecha Doc', 'Su Doc', 'Contacto', 'Almacén', 'Neto', 'INGRESO', 'DETALLE', 'Nota'];
-  h += `<div style="font-weight:700;margin:6px 0">Vista previa · ${titulo} (${filas.length})</div>${ver === 'revision' ? '<div class="mut" style="margin-bottom:6px">Corrige con los botones: se te pregunta si la corrección es solo para este documento o una regla del proveedor.</div>' : ''}<div style="overflow:auto;max-height:52vh"><table><thead><tr>${conMotivo ? '<th>Motivo</th>' : ''}${ver === 'revision' ? '<th>Qué falta</th><th>Corregir</th>' : ''}${cols.map((k) => `<th${k === 'Neto' ? ' class="num"' : ''}>${k}</th>`).join('')}${esDocs ? '<th>Tipo (evidencia)</th>' : ''}</tr></thead><tbody>` +
+  h += `<div style="font-weight:700;margin:6px 0">Vista previa · ${titulo} (${filas.length})</div>${ver === 'revision' ? '<div class="mut" style="margin-bottom:6px">Corrige con los botones: se te pregunta si la corrección es solo para este documento o una regla del proveedor.</div>' : ''}<div style="overflow:auto;max-height:52vh"><table><thead><tr>${conMotivo ? '<th>Motivo</th>' : ''}${ver === 'revision' ? '<th>Qué falta</th><th>Corregir</th>' : ''}${cols.map((k) => `<th${k === 'Neto' ? ' class="num"' : ''}>${k}</th>`).join('')}${esDocs ? '<th>Tipo (evidencia)</th>' : ''}<th>Factura</th></tr></thead><tbody>` +
     filas.slice(0, 300).map((z) => { const v = z.v || {}, bg = z.cuentaCobro && z.cajaMenor ? '#ede9fe' : (z.cajaMenor ? '#dbeafe' : (z.cuentaCobro ? '#fef3c7' : ''));
-      return `<tr${bg ? ` style="background:${bg}"` : ''}>${conMotivo ? `<td>${escAg(z.motivo || '')}</td>` : ''}${ver === 'revision' ? `<td class="mut">${escAg(z.falta || '')}</td><td>${z.acciones ? botones(z) : ''}</td>` : ''}${cols.map((k) => `<td${k === 'Neto' ? ' class="num"' : ''}>${k === 'Neto' ? (v[k] == null ? '' : money(v[k])) : (k === 'Fecha Doc' && v[k] ? escAg(v[k].split('-').reverse().join('/')) : escAg(v[k] == null ? '' : v[k]))}</td>`).join('')}${esDocs ? `<td class="mut" style="font-size:12px">${escAg(TT[z.tipo] || '')}${z.evidencia ? ' (' + escAg(z.evidencia) + ')' : ''}</td>` : ''}</tr>`; }).join('') +
+      return `<tr${bg ? ` style="background:${bg}"` : ''}>${conMotivo ? `<td>${escAg(z.motivo || '')}</td>` : ''}${ver === 'revision' ? `<td class="mut">${escAg(z.falta || '')}</td><td>${z.acciones ? botones(z) : ''}</td>` : ''}${cols.map((k) => `<td${k === 'Neto' ? ' class="num"' : ''}>${k === 'Neto' ? (v[k] == null ? '' : money(v[k])) : (k === 'Fecha Doc' && v[k] ? escAg(v[k].split('-').reverse().join('/')) : escAg(v[k] == null ? '' : v[k]))}</td>`).join('')}${esDocs ? `<td class="mut" style="font-size:12px">${escAg(TT[z.tipo] || '')}${z.evidencia ? ' (' + escAg(z.evidencia) + ')' : ''}</td>` : ''}<td style="white-space:nowrap">${z.v ? orgHBotonesFactura(z, x.comparacion) : ''}</td></tr>`; }).join('') +
     `</tbody></table></div>${filas.length > 300 ? `<div class="mut">… y ${filas.length - 300} más (todas van en el Excel)</div>` : ''}`;
   // reglas por proveedor del archivo
   h += `<div class="card" style="margin:12px 0"><div style="font-weight:700">Proveedores de este archivo · reglas confirmadas</div>
