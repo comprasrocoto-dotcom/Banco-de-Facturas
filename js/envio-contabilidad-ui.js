@@ -11,6 +11,8 @@ var CONT_ENV = new Map(), CONT_LOTES = [], CONT_OK = false;
 // de la factura que subio la sede como soporte (sin foto: solo en el Excel). Enviados: tabla contabilidad_envio_pedido
 // (supabase/contabilidad_envio_pedido.sql). Si despues llega su factura DIAN, esa factura se cuenta como YA ENVIADA (mismo lote).
 var CONT_PEDS = [], CONT_PED_OK = false;
+// (28/12/2026) solo desde diciembre: los de agosto y septiembre (1.711, la carga inicial) no se mandan ni se muestran
+const CONT_PED_DESDE = '2026-12-01';
 const contEsPed = (f) => !!(f && f._ped);
 // (28/12/2026) «las facturas me las saques en carpeta por cada sede»: dentro del ZIP cada PDF va en la carpeta de su sede
 function contNombreEnCarpeta(f) {
@@ -60,7 +62,7 @@ async function contCargarPedidosSinDian() {
   const peds = [];
   for (let i = 0; i < 20000; i += 1000) {
     const r = await SB.from('pedidos').select('id,numero,fecha,sede_id,marca_id,proveedor_texto,nit_proveedor,pedido_erp,numero_factura,estado')
-      .not('pedido_erp', 'is', null).neq('pedido_erp', '').is('factura_cufe', null).neq('estado', 'anulado').order('id').range(i, i + 999);
+      .not('pedido_erp', 'is', null).neq('pedido_erp', '').is('factura_cufe', null).neq('estado', 'anulado').gte('fecha', CONT_PED_DESDE).order('id').range(i, i + 999);
     if (r.error) return;
     peds.push(...(r.data || [])); if (!r.data || r.data.length < 1000) break;
   }
