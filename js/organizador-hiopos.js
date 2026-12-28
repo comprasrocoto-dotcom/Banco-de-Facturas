@@ -172,7 +172,7 @@
   // Hiopos: total = Base + Impuestos (el Neto ya descuenta retenciones, que la factura no trae). Notas credito: en valor absoluto.
   // Se tolera 1 peso (redondeos). Calibrado con datos reales (Rocoto, 01-05/10/2026): 28 de 34 iguales al peso.
   const IMPUESTOS_DIAN = ['IVA', 'ICA', 'IC', 'INC', 'Timbre', 'INC Bolsas', 'IN Carbono', 'IN Combustibles', 'IC Datos', 'ICL', 'INPP', 'IBUA', 'ICUI'];
-  const TOLERANCIA = 1;
+  const TOLERANCIA = 100;   // (28/12/2026) «el margen de 100 pesos esta bien»: diferencias de hasta $100 (redondeos) no son novedad
   const PALABRAS_VACIAS = new Set(['s', 'a', 'sas', 'sa', 'ltda', 'y', 'cia', 'de', 'del', 'la', 'el', 'los', 'las', 'e', 'hijos', 'bic', 'en', 'c']);
   const tokens = (s) => plano(s).split(' ').filter((t) => t && !PALABRAS_VACIAS.has(t));
   function parecido(a, b) {
@@ -263,7 +263,7 @@
       if (!f.soloTotal && Math.abs(hB - f.base) > TOLERANCIA) campos.push({ campo: 'Base', hiopos: hB, factura: f.base });
       if (!f.soloTotal && Math.abs(hI - f.impuestos) > TOLERANCIA) campos.push({ campo: 'Impuestos', hiopos: hI, factura: f.impuestos });
       if (Math.abs(hT - f.total) > TOLERANCIA) campos.push({ campo: 'Total', hiopos: hT, factura: f.total });
-      if (campos.length) porFila.set(x.fila, { campos, factura: f });
+      if (campos.length) porFila.set(x.fila, { campos, factura: f, causa: causaDiferencia(hB, hI, hT, f) });
     }
     const noEnHiopos = (registros || []).filter((d) => !usados.has(d));   // (27/12/2026) estan en el archivo cargado pero no en el de Hiopos
     return { porFila, comparadas, sinFactura, ambiguas, porIngreso, noEnHiopos, parFila };
@@ -272,7 +272,24 @@
   // texto de la alerta: "Base: Hiopos $ 409.103 · factura $ 397.023 | Impuestos: ... (IVA $ 16.668 + IBUA $ 3.888)"
   function textoDiferencia(d) {
     const imp = Object.entries(d.factura.desglose || {}).map(([n, x]) => n + ' ' + pesos(x)).join(' + ');
-    return d.campos.map((c) => c.campo + ': Hiopos ' + pesos(c.hiopos) + ' · factura ' + pesos(c.factura) + (c.campo === 'Impuestos' && imp ? ' (' + imp + ')' : '')).join(' | ');
+    return d.campos.map((c) => c.campo + ': Hiopos ' + pesos(c.hiopos) + ' · factura ' + pesos(c.factura) + (c.campo === 'Impuestos' && imp ? ' (' + imp + ')' : '')).join(' | ')
+      + (d.causa ? ' → ' + d.causa : '');
+  }
+  // (28/12/2026) «me quita mucho tiempo validar las novedades»: la causa probable de la diferencia, para saber que cambiar sin abrir todo
+  function causaDiferencia(hB, hI, hT, f) {
+    const T = TOLERANCIA, cerca = (a, b) => Math.abs(a - b) <= T, d = Math.round((f.total - hT) * 100) / 100;
+    if (!f.soloTotal && f.impuestos > T && cerca(hB, f.total) && hI <= T) return 'en Hiopos el IVA quedó metido en el precio: pon los precios sin IVA y el % de IVA';
+    if (!f.soloTotal && f.impuestos > T && hI <= T) return 'Hiopos no tiene IVA y la factura sí: pon el % de IVA de las líneas';
+    if (!f.soloTotal && f.impuestos <= T && hI > T) return 'la factura no trae IVA y Hiopos sí: quita el IVA de las líneas';
+    if (!f.soloTotal && cerca(hT, f.total)) return 'el total cuadra: la base y el impuesto están repartidos distinto (revisa el % de IVA de las líneas)';
+    if (!f.soloTotal && cerca(hB, f.base)) return 'la base cuadra: solo cambia el impuesto (revisa el % de IVA o el impuesto al consumo de alguna línea)';
+    const r = hT > 0 ? f.total / hT : 0;
+    for (const [p, n] of [[1.19, 'IVA 19%'], [1.05, 'IVA 5%'], [1.08, 'impuesto al consumo 8%']]) {
+      if (Math.abs(r - p) < 0.003) return 'a Hiopos le falta el ' + n + ' sobre todo el documento';
+      if (r > 0 && Math.abs(1 / r - p) < 0.003) return 'Hiopos tiene ' + n + ' de más sobre todo el documento';
+    }
+    if (!f.soloTotal && cerca(hI, f.impuestos)) return 'el impuesto cuadra: cambia la base (precio o cantidad de algún artículo)';
+    return (d > 0 ? 'Hiopos tiene ' + pesos(d) + ' de menos' : 'Hiopos tiene ' + pesos(-d) + ' de más') + ': revisa el precio o la cantidad de algún artículo contra el PDF';
   }
 
   // (09/10/2026) Lo que el archivo NO trae (INGRESO) se busca en la web: la factura con ese Su Doc que ya tiene N° de ingreso.
@@ -599,5 +616,5 @@
 
   return { tablaDesdeEnvio, NOTA_SIN_ERP,
     COLUMNAS, NUMERICAS, REQUERIDAS, LEYENDA_CC, LEYENDA_CM, DETALLE_SERIE, COLOR, plano, columnaDe, contactoClave, serieDe, detalleDeSerie,
-    aNumero, aFecha, aHora, aBooleano, agregarLeyenda, cuentaCobroWeb, leerCsv, leerTabla, completarDesdeWeb, ingresoLegible, leerDian, leerEnvioBanco, compararConDian, textoDiferencia, IMPUESTOS_DIAN, TIPO, TIPO_TXT, claveProveedor, indicioCuentaCobro, mapaReglas, armarEvidencia, facturaElectronica, clasificar, resumen, contactos, filaExcel, armarLibro };
+    aNumero, aFecha, aHora, aBooleano, agregarLeyenda, cuentaCobroWeb, leerCsv, leerTabla, completarDesdeWeb, ingresoLegible, leerDian, leerEnvioBanco, compararConDian, textoDiferencia, causaDiferencia, IMPUESTOS_DIAN, TIPO, TIPO_TXT, claveProveedor, indicioCuentaCobro, mapaReglas, armarEvidencia, facturaElectronica, clasificar, resumen, contactos, filaExcel, armarLibro };
 });
