@@ -195,6 +195,8 @@ async function ffGuardar() {
   if (rq.centro && $('ffCentro')) { const vc = CentroCosto.validar(centrosCosto, p.marca_id, $('ffCentro').value); if (!vc.ok) errores.push(vc.error); else cc = vc.serie; }
   const vn = FacturaFoto.validarNovedad($('ffNovTipo').value, $('ffNovTexto').value); if (!vn.ok) errores.push(vn.error);
   if (errores.length) { err.innerHTML = errores.map(escAg).join('<br>'); return; }
+  // (28/12/2026) Malanga (Arrebatao): el salmon se convierte a FILETE DE SALMON X 180GN antes de guardar la foto de la factura
+  if (tipo === 'factura' && typeof salmonExigir === 'function' && !(await salmonExigir(p, () => ffGuardar()))) return;
   if (!(await ffRevisarNumero(p, tipo, num, rq))) return;
   FF.guardando = true; $('ffGuardar').disabled = true; $('ffGuardar').textContent = 'Guardando...';
   const esPdf = FF.ext === 'pdf', ruta = FacturaFoto.rutaFoto(p, Date.now(), esPdf ? 'pdf' : 'jpg');
