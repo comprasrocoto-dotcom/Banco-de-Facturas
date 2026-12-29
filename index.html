@@ -391,6 +391,7 @@ tr:hover td{background:#f1f5f9}
       <div id="alertaAtrasados" style="display:none;margin-bottom:10px"></div>
       <div id="estadoOrden" style="display:none;margin-bottom:10px"></div>
       <div id="erroresIngreso" style="display:none;margin-bottom:10px"></div>
+      <div id="comparativoIngresos" style="display:none;margin-bottom:10px"></div><!-- (29/12/2026) comparativo factura DIAN vs ERP: js/comparativo-ingresos.js -->
       <div id="listaped"></div>
     </div>
   </div>
@@ -500,6 +501,7 @@ tr:hover td{background:#f1f5f9}
 <script src="js/conciliacion-ui.js"></script>
 <script src="js/cruce-dian-ui.js"></script>
 <script src="js/menu-lateral.js"></script>
+<script src="js/comparativo-ingresos.js"></script>
 <script>
 const SB = supabase.createClient("https://egzggxwfyqeihzgpjgmp.supabase.co", "sb_publishable_3rzP6pCef1S5nRzFkG-eHw_-BF73n91");
 let VISTA_MARCAS=null;   // (02/12/2026) administrador con «solo estas marcas» (perfiles.marcas_vista): Set de marca_id o null = todas
@@ -3228,6 +3230,7 @@ async function cargarErroresIngreso(){
     if(activo){ const el=$("novBuscar"); if(el){ el.focus(); const n=el.value.length; try{ el.setSelectionRange(n,n); }catch(e){} } }
   };
   novedadPintar();
+  try{ if(window.CompIng) CompIng.iniciar(); }catch(e){}   // (29/12/2026) comparativo de ingresos DIAN vs ERP, debajo de la cola
 }
 // (28/10/2026, pedido del usuario: «los analistas no pueden ver los pedidos que tienen error») Hay pedidos que el agente SALTA sin
 // dejarlos en la cola como ERROR (ej. «no sé a qué almacén del ERP corresponde Oviedo (se omite)»): solo quedaban en el informe de la
