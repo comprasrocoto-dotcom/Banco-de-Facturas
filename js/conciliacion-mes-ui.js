@@ -209,6 +209,10 @@ function cmResumenHtml() {
     ${adv ? `<div style="margin-top:10px;padding:8px 10px;background:#fffbeb;border:1px solid #fde68a;border-radius:9px">${adv}</div>` : ''}
     <div class="row" style="gap:6px;margin-top:12px;flex-wrap:wrap">${chips}</div>
     <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button onclick="cmExcel()">⬇ Excel (una hoja por estado)</button><button onclick="cmFaltantesCsv()">⬇ Faltantes + CUFE</button></div>
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center"><b style="color:#1e3a8a">📄 PDF:</b>
+      <button onclick="cmPdfSedes()" title="Por marca y sede: lo que hay que corregir en cada sede">🏪 Por marca y sede (por corregir)</button>
+      <button onclick="cmPdfConciliadas()" title="Las que cruzan en número y valor, por marca y sede, con totales">✅ Conciliadas 100% (contabilidad)</button>
+      <button onclick="cmPdfProveedores()" title="Un PDF por proveedor (en un ZIP) con lo que nos tiene que enviar">📨 Proveedores: qué nos deben enviar</button></div>
   </div>`;
 }
 // (02/12/2026) etiqueta de cuentas de cobro: total subidas en la web, cuantas ya estan en el ERP y cuantas faltan
