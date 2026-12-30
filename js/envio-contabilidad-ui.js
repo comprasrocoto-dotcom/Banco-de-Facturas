@@ -61,7 +61,7 @@ async function contCargarPedidosSinDian() {
   }
   const peds = [];
   for (let i = 0; i < 20000; i += 1000) {
-    const r = await SB.from('pedidos').select('id,numero,fecha,sede_id,marca_id,proveedor_texto,nit_proveedor,pedido_erp,numero_factura,estado')
+    const r = await SB.from('pedidos').select('id,numero,fecha,sede_id,marca_id,proveedor_texto,nit_proveedor,pedido_erp,numero_factura,estado,total')
       .not('pedido_erp', 'is', null).neq('pedido_erp', '').is('factura_cufe', null).neq('estado', 'anulado').gte('fecha', CONT_PED_DESDE).order('id').range(i, i + 999);
     if (r.error) return;
     peds.push(...(r.data || [])); if (!r.data || r.data.length < 1000) break;
@@ -81,11 +81,14 @@ async function contCargarPedidosSinDian() {
   const sedeMarca = (id) => { const x = (typeof sedes !== 'undefined' ? sedes : []).find((y) => y.id === id); return x ? x.marca_id : null; };
   CONT_PEDS = peds.map((p) => {
     const ft = fotos.get(p.id) || null, d = erp.get(caus(p.pedido_erp)) || null;
-    const neto = d ? Number(d.neto != null ? d.neto : (Number(d.base || 0) + Number(d.impuestos || 0))) : 0;
+    // (30/12/2026) «estas no deben salir en 0, porque ya estan ingresadas, deben tener el total del ERP»: el total sale del reporte del ERP
+    // (erp_documento); si el ingreso es mas nuevo que la ultima carga de ese reporte, se usa el total del pedido en la web y se dice asi.
+    const neto = d ? Number(d.neto != null ? d.neto : (Number(d.base || 0) + Number(d.impuestos || 0))) : Number(p.total || 0);
+    const origenTotal = d ? 'ERP (pedido sin factura DIAN)' : 'Pedido web (el ingreso aun no esta en el reporte del ERP)';
     const iva = d && Number(d.base) > 0 ? Math.round(Number(d.impuestos || 0) / Number(d.base) * 100) : 0;
     const doc = { cufe: 'PED:' + p.id, _ped: true, _pedidoId: p.id, _pedNumero: p.numero, _marca: p.marca_id != null ? p.marca_id : sedeMarca(p.sede_id), _sinFoto: !ft,
       documento: (ft && ft.numero) || p.numero_factura || ('SIN FACTURA DIAN ' + p.numero), emisor: p.proveedor_texto || '', nit_emisor: p.nit_proveedor || '',
-      sede_id: p.sede_id, num_ingreso: p.pedido_erp, pedido_erp: p.pedido_erp, total: neto, iva, tipo: 'factura', estado: 'asignada',
+      sede_id: p.sede_id, num_ingreso: p.pedido_erp, pedido_erp: p.pedido_erp, total: neto, _origenTotal: origenTotal, iva, tipo: 'factura', estado: 'asignada',
       fecha_ingreso: (d && d.fecha) || p.fecha, fecha_emision: (ft && ft.fecha_recibido) || p.fecha,
       archivo_recibo: ft ? ft.foto : null, archivo_pdf: ft ? ft.foto : null, recibido_por: ft ? ft.recibido_por : null };
     const e = envPed.get(Number(p.id)); if (e) CONT_ENV.set(doc.cufe, e);
