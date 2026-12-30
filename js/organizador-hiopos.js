@@ -220,11 +220,12 @@
     let fe = -1;
     for (let i = 0; i < Math.min(datos.length, 15); i++) {
       const hs = datos[i].map(plano);
-      if (hs.includes('n factura') && hs.includes('total') && (hs.includes('n ingreso erp') || hs.includes('proveedor'))) { fe = i; break; }
+      if (hs.includes('n factura') && (hs.includes('total') || hs.includes('total erp')) && (hs.includes('n ingreso erp') || hs.includes('proveedor'))) { fe = i; break; }
     }
     if (fe < 0) return null;
     const H = datos[fe].map(plano), col = (n) => H.indexOf(n);
-    const cDoc = col('n factura'), cTot = col('total'), cEmi = col('proveedor'), cNit = col('nit emisor'), cIva = col('iva'), cBase = col('base'),
+    // (30/12/2026) desde hoy el Excel de envio trae «Total ERP» (como quedo ingresado) y aparte «Total DIAN»: el cruce usa el del ERP
+    const cDoc = col('n factura'), cTot = col('total erp') >= 0 ? col('total erp') : col('total'), cEmi = col('proveedor'), cNit = col('nit emisor'), cIva = col('iva'), cBase = col('base'),
       cIng = col('n ingreso erp'), cFec = col('fecha ingreso'), cMarca = col('marca'), cSede = col('sede');
     const registros = [];
     for (let i = fe + 1; i < datos.length; i++) {
