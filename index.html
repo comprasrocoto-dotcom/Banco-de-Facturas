@@ -479,6 +479,7 @@ tr:hover td{background:#f1f5f9}
 <script src="js/envio-contabilidad-ui.js"></script>
 <script src="js/conciliacion-mes.js"></script>
 <script src="js/conciliacion-mes-ui.js"></script>
+<script src="js/conciliacion-mes-pdf.js"></script>
 <script src="js/envio-correo-contabilidad.js"></script>
 <script src="js/limpieza-nube-ui.js"></script>
 <script src="js/reporte-ingresos.js"></script>
@@ -4241,6 +4242,20 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
   try{const {data:ls}=await SB.from("pedido_lineas").select("pedido_id,insumo,cantidad,unidad,codigo");
     if(ls)ls.forEach(l=>{(lineasPorPedido[l.pedido_id]=lineasPorPedido[l.pedido_id]||[]).push({insumo:l.insumo,cant:l.cantidad,unidad:l.unidad,codigo:l.codigo});});
   }catch(e){}
+  // (30/12/2026) «ese total de ese envío no sea el de la DIAN, sino como está ingresado en el ERP ... y a un lado como debe estar en la DIAN»
+  // El total del Excel es el del ERP (facturas.total_erp, lo guarda el agente o «✏️ Corregí» del comparativo). Si no hay dato del ERP
+  // (ingreso a mano), se usa el de la DIAN y la columna «Origen del total» lo dice. Al lado van «Total DIAN» y la diferencia.
+  const erpDe=new Map();
+  try{ const cfs=l.filter(f=>f.cufe&&!f._ped).map(f=>f.cufe);
+    for(let i=0;i<cfs.length;i+=200){ const r=await SB.from("facturas").select("cufe,total_erp").in("cufe",cfs.slice(i,i+200)); (r.data||[]).forEach(x=>{ if(x.total_erp!=null&&x.total_erp!=="") erpDe.set(x.cufe,Number(x.total_erp)); }); }
+  }catch(e){}
+  function montosCont(f){
+    const dian=Number(f.total||0), erp=f._ped?dian:(erpDe.has(f.cufe)?erpDe.get(f.cufe):null);
+    const total=erp!=null?erp:dian, ivaPct=Number(f.iva||0);
+    const base=ivaPct>0?Math.round((total/(1+ivaPct/100))*100)/100:total, ivaVal=Math.round((total-base)*100)/100;
+    const origen=f._ped?(f._origenTotal||"ERP (pedido sin factura DIAN)"):(erp!=null?"ERP":"DIAN (sin dato del ERP)");
+    return {total,base,ivaVal,dian:f._ped?"":dian,dif:(!f._ped&&erp!=null)?Math.round((erp-dian)*100)/100:"",origen};
+  }
   res.textContent="Generando Excel...";
   const sedeNombre=(id)=>{const s=sedes.find(x=>x.id===id);return s?s.nombre:"";};
   // centro de costo: primero del pedido amarrado; si no, cruzando lineas con cuentas_contables
@@ -4274,7 +4289,7 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
   // (primera) y las filas salen en ese orden, asi la fila 1 del Excel es el PDF 001 del ZIP
   const nPdf=(opc&&opc.numeros)||null; if(nPdf) l=l.slice().sort((a,b)=>(nPdf.get(a.cufe)||1e9)-(nPdf.get(b.cufe)||1e9));
   const conN=(fila,f)=>nPdf?[nPdf.has(f.cufe)?String(nPdf.get(f.cufe)).padStart(3,"0"):""].concat(fila):fila;
-  const COLS=conN(['Marca','Fecha Ingreso','N. Factura','Proveedor','NIT Emisor','Sede','Centro de Costo','Grupo Cuenta','Base','IVA','Total','N. Ingreso ERP','N. Pedido ERP'],{cufe:null}).map(c=>c===""?"N° PDF":c);
+  const COLS=conN(['Marca','Fecha Ingreso','N. Factura','Proveedor','NIT Emisor','Sede','Centro de Costo','Grupo Cuenta','Base','IVA','Total ERP','Total DIAN','Diferencia ERP - DIAN','Origen del total','N. Ingreso ERP','N. Pedido ERP'],{cufe:null}).map(c=>c===""?"N° PDF":c);
   ws1.addRow(COLS);
   const filas1=[];   // (28/12/2026) para las hojas por proveedor
   const marcaNombre=(id)=>{const s=sedes.find(x=>x.id===id);return s&&s.marcas?s.marcas.nombre:"";};
@@ -4283,19 +4298,16 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
     const num=f.documento||((f.prefijo||"")+(f.folio||""))||"";
     const marca=marcaNombre(f.sede_id);
     const sede=sedeNombre(f.sede_id);
-    const total=Number(f.total||0);
-    const ivaPct=Number(f.iva||0);
-    const base=ivaPct>0?Math.round((total/(1+ivaPct/100))*100)/100:total;
-    const ivaVal=Math.round((total-base)*100)/100;
+    const mt=montosCont(f), total=mt.total, base=mt.base, ivaVal=mt.ivaVal;
     let centro=centroDeLineas(f.cufe);if(!centro)centro="POR REVISAR";
     const grupo=grupoDeCentro(centro);
     const numPed=pedidosMap[f.cufe]?(pedidosMap[f.cufe].erp||pedidosMap[f.cufe].numero||""):(f.pedido_erp||"");
-    const fila1=conN([marca,fecha,num,f.emisor||"",f.nit_emisor||"",sede,centro,grupo,base,ivaVal,total,f.num_ingreso||"",numPed],f);
-    ws1.addRow(fila1); filas1.push(fila1);
+    const fila1=conN([marca,fecha,num,f.emisor||"",f.nit_emisor||"",sede,centro,grupo,base,ivaVal,total,mt.dian,mt.dif,mt.origen,f.num_ingreso||"",numPed],f);
+    { const rr=ws1.addRow(fila1); if(typeof mt.dif==="number"&&Math.abs(mt.dif)>100) rr.eachCell(c=>{ c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEE2E2'}}; }); } filas1.push(fila1);   // (30/12/2026) en rojo si el ERP no cuadra con la DIAN
   }
   const enc1=ws1.getRow(1);enc1.font={bold:true,color:{argb:'FFFFFFFF'}};enc1.alignment={vertical:'middle',horizontal:'center'};
   enc1.eachCell(c=>{c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E40AF'}}});
-  COLS.forEach((c,i)=>{const col=ws1.getColumn(i+1);if(/^(Base|IVA|Total)$/.test(c))col.numFmt='#,##0';col.width=Math.max(c.length+2,16);});
+  COLS.forEach((c,i)=>{const col=ws1.getColumn(i+1);if(/^(Base|IVA|Total ERP|Total DIAN|Diferencia ERP - DIAN)$/.test(c))col.numFmt='#,##0;[Red]-#,##0';col.width=Math.max(c.length+2,16);});
   ws1.autoFilter={from:{row:1,column:1},to:{row:1,column:COLS.length}};
   // ---- HOJA 2: Detalle por artículo ----
   const ws2=wb.addWorksheet('Detalle por artículo',{views:[{state:'frozen',ySplit:1}]});
@@ -4326,13 +4338,10 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
   ws2.autoFilter={from:{row:1,column:1},to:{row:1,column:COLS2.length}};
   // ---- HOJA 3: Resumen por centro de costo ----
   const ws3=wb.addWorksheet('Resumen por centro',{views:[{state:'frozen',ySplit:1}]});
-  ws3.addRow(['Marca','Centro de Costo','Grupo Cuenta','Documentos','Base','IVA','Total']);
+  ws3.addRow(['Marca','Centro de Costo','Grupo Cuenta','Documentos','Base','IVA','Total ERP']);
   const porCentro={};
   for(const f of l){
-    const total=Number(f.total||0);
-    const ivaPct=Number(f.iva||0);
-    const base=ivaPct>0?Math.round((total/(1+ivaPct/100))*100)/100:total;
-    const ivaVal=Math.round((total-base)*100)/100;
+    const mt=montosCont(f), total=mt.total, base=mt.base, ivaVal=mt.ivaVal;
     let centro=centroDeLineas(f.cufe);if(!centro)centro="POR REVISAR";
     const grupo=grupoDeCentro(centro);
     const marca=marcaNombre(f.sede_id);
@@ -4346,11 +4355,11 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
   const enc3=ws3.getRow(1);enc3.font={bold:true,color:{argb:'FFFFFFFF'}};
   enc3.eachCell(c=>{c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF7C2D12'}}});
   ws3.getColumn(1).width=16;ws3.getColumn(2).width=28;ws3.getColumn(3).width=24;
-  ['Documentos','Base','IVA','Total'].forEach((c,i)=>{ws3.getColumn(i+4).numFmt='#,##0';ws3.getColumn(i+4).width=16;});
+  ['Documentos','Base','IVA','Total ERP'].forEach((c,i)=>{ws3.getColumn(i+4).numFmt='#,##0';ws3.getColumn(i+4).width=16;});
   // (28/12/2026) «separes en el Excel por tercero ... todos en hojas diferentes»: con opc.porProveedor (envio a contabilidad)
   // va una hoja «Resumen por proveedor» y una hoja por cada proveedor, con sus documentos y el total al final
   if(opc&&opc.porProveedor&&filas1.length){
-    const iP=COLS.indexOf('Proveedor'), iN=COLS.indexOf('NIT Emisor'), iB=COLS.indexOf('Base'), iI=COLS.indexOf('IVA'), iT=COLS.indexOf('Total');
+    const iP=COLS.indexOf('Proveedor'), iN=COLS.indexOf('NIT Emisor'), iB=COLS.indexOf('Base'), iI=COLS.indexOf('IVA'), iT=COLS.indexOf('Total ERP');
     const grupos=new Map();
     filas1.forEach(r=>{const k=String(r[iP]||'SIN PROVEEDOR').trim()||'SIN PROVEEDOR'; if(!grupos.has(k))grupos.set(k,[]); grupos.get(k).push(r);});
     const orden=[...grupos.keys()].sort((a,b)=>a.localeCompare(b,'es'));
@@ -4359,7 +4368,7 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
       while(usadas.has(n.toUpperCase())) n=b.slice(0,27).trim()+' ('+(i++)+')'; usadas.add(n.toUpperCase()); return n;};
     const encabezar=(ws,color)=>{const e=ws.getRow(1);e.font={bold:true,color:{argb:'FFFFFFFF'}};e.eachCell(c=>{c.fill={type:'pattern',pattern:'solid',fgColor:{argb:color}}});};
     const wsR=wb.addWorksheet('Resumen por proveedor',{views:[{state:'frozen',ySplit:1}]});
-    wsR.addRow(['Proveedor','NIT','Documentos','Base','IVA','Total','Hoja']);
+    wsR.addRow(['Proveedor','NIT','Documentos','Base','IVA','Total ERP','Hoja']);
     const hojas=orden.map(p=>({p,n:nombreHoja(p)}));
     for(const {p,n} of hojas){
       const fs=grupos.get(p), sum=(i)=>Math.round(fs.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100;
@@ -4367,10 +4376,10 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
       r.getCell(7).value={text:n,hyperlink:"#'"+n.replace(/'/g,"''")+"'!A1"}; r.getCell(7).font={color:{argb:'FF1D4ED8'},underline:true};
       const ws=wb.addWorksheet(n,{views:[{state:'frozen',ySplit:1}]});
       ws.addRow(COLS); fs.forEach(x=>ws.addRow(x));
-      const tot=new Array(COLS.length).fill(''); tot[0]='TOTAL'; tot[iB]=sum(iB); tot[iI]=sum(iI); tot[iT]=sum(iT);
+      const tot=new Array(COLS.length).fill(''); tot[0]='TOTAL'; tot[iB]=sum(iB); tot[iI]=sum(iI); tot[iT]=sum(iT); { const iD=COLS.indexOf('Total DIAN'), iF=COLS.indexOf('Diferencia ERP - DIAN'); if(iD>=0) tot[iD]=sum(iD); if(iF>=0) tot[iF]=sum(iF); }
       ws.addRow(tot).font={bold:true};
       encabezar(ws,'FF1E40AF');
-      COLS.forEach((c,i)=>{const col=ws.getColumn(i+1);if(/^(Base|IVA|Total)$/.test(c))col.numFmt='#,##0';col.width=Math.max(c.length+2,16);});
+      COLS.forEach((c,i)=>{const col=ws.getColumn(i+1);if(/^(Base|IVA|Total ERP|Total DIAN|Diferencia ERP - DIAN)$/.test(c))col.numFmt='#,##0;[Red]-#,##0';col.width=Math.max(c.length+2,16);});
       ws.autoFilter={from:{row:1,column:1},to:{row:1,column:COLS.length}};
     }
     const tR=wsR.addRow(['TOTAL','',filas1.length,...[iB,iI,iT].map(i=>Math.round(filas1.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100),'']); tR.font={bold:true};
@@ -4380,7 +4389,7 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
     const iS=COLS.indexOf('Sede'), iPr=iP, porSede=new Map();
     filas1.forEach(r=>{const k=String(r[iS]||'').trim()||'SIN SEDE'; if(!porSede.has(k))porSede.set(k,[]); porSede.get(k).push(r);});
     const wsS=wb.addWorksheet('Resumen por sede',{views:[{state:'frozen',ySplit:1}]});
-    wsS.addRow(['Sede','Documentos','Proveedores','Base','IVA','Total','Hoja']);
+    wsS.addRow(['Sede','Documentos','Proveedores','Base','IVA','Total ERP','Hoja']);
     const hojasSede=[];
     for(const sd of [...porSede.keys()].sort((a,b)=>a.localeCompare(b,'es'))){
       const fs=porSede.get(sd).slice().sort((a,b)=>String(a[iPr]).localeCompare(String(b[iPr]),'es')), sum=(i)=>Math.round(fs.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100;
@@ -4389,10 +4398,10 @@ async function descargarContabilidad(listaDada, nombreDado, opc){   // (27/10/20
       r.getCell(7).value={text:n,hyperlink:"#'"+n.replace(/'/g,"''")+"'!A1"}; r.getCell(7).font={color:{argb:'FF1D4ED8'},underline:true};
       const ws=wb.addWorksheet(n,{views:[{state:'frozen',ySplit:1}]}); hojasSede.push(ws);
       ws.addRow(COLS); fs.forEach(x=>ws.addRow(x));
-      const tot=new Array(COLS.length).fill(''); tot[0]='TOTAL'; tot[iB]=sum(iB); tot[iI]=sum(iI); tot[iT]=sum(iT);
+      const tot=new Array(COLS.length).fill(''); tot[0]='TOTAL'; tot[iB]=sum(iB); tot[iI]=sum(iI); tot[iT]=sum(iT); { const iD=COLS.indexOf('Total DIAN'), iF=COLS.indexOf('Diferencia ERP - DIAN'); if(iD>=0) tot[iD]=sum(iD); if(iF>=0) tot[iF]=sum(iF); }
       ws.addRow(tot).font={bold:true};
       encabezar(ws,'FFB45309');
-      COLS.forEach((c,i)=>{const col=ws.getColumn(i+1);if(/^(Base|IVA|Total)$/.test(c))col.numFmt='#,##0';col.width=Math.max(c.length+2,16);});
+      COLS.forEach((c,i)=>{const col=ws.getColumn(i+1);if(/^(Base|IVA|Total ERP|Total DIAN|Diferencia ERP - DIAN)$/.test(c))col.numFmt='#,##0;[Red]-#,##0';col.width=Math.max(c.length+2,16);});
       ws.autoFilter={from:{row:1,column:1},to:{row:1,column:COLS.length}};
     }
     const tS=wsS.addRow(['TOTAL',filas1.length,'',...[iB,iI,iT].map(i=>Math.round(filas1.reduce((a,r)=>a+(Number(r[i])||0),0)*100)/100),'']); tS.font={bold:true};
