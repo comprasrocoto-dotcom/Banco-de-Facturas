@@ -24,6 +24,9 @@
     { id: 'DIFERENCIA_VALOR', nombre: 'Diferencia de valor', color: '#c2410c', ayuda: 'El número coincide pero el valor del ERP no es el de la DIAN.' },
     { id: 'SIN_VALOR', nombre: 'Sin valor ($0)', color: '#7c3aed', ayuda: 'Número y proveedor coinciden pero un lado quedó en cero: casi siempre una factura registrada en el ERP sin valorizar. Se corrige completando o anulando el documento en Hiopos.' },
     { id: 'ANULADA_NC', nombre: 'Anuladas con NC', color: '#475569', ayuda: 'Factura que el proveedor anuló con una nota crédito del mismo valor. No es compra.' },
+    // (30/12/2026) «en la conciliacion me salen pendientes facturas que ya estan ingresadas»: facturadas a una empresa (NIT receptor)
+    // e ingresadas en el ERP con la serie de la OTRA (ej. factura a Rocoto ingresada como FCAR). No es faltante: hay que corregirla.
+    { id: 'OTRA_EMPRESA', nombre: 'Ingresada en la otra empresa', color: '#0e7490', ayuda: 'La factura está en el ERP, pero con la serie de la otra empresa (facturada a Rocoto e ingresada en Arrebatao, o al revés). Corregir: o el proveedor refactura a la razón social correcta o se mueve el ingreso.' },
     { id: 'FALTANTE', nombre: 'Faltantes en el ERP', color: '#b91c1c', ayuda: 'Factura en la DIAN que no aparece en el ERP. Hay que registrarla (o clasificarla si no es compra).' },
     { id: 'NC_SIN_ENLAZAR', nombre: 'NC sin enlazar', color: '#be123c', ayuda: 'Nota crédito de la DIAN sin documento en el ERP ni factura anulada asociada.' },
     { id: 'ERP_SIN_DIAN', nombre: 'ERP sin DIAN', color: '#9333ea', ayuda: 'Documento del ERP del mes que no tiene factura en la DIAN ni cuenta de cobro en la web: número mal digitado, factura de otro mes o no electrónica.' },
@@ -40,7 +43,7 @@
   ];
   const NOMBRE = Object.fromEntries(ESTADOS.map((e) => [e.id, e.nombre]));
   // los que necesitan trabajo (mesa «Por conciliar»)
-  const POR_CONCILIAR = ['FALTANTE', 'NC_SIN_ENLAZAR', 'ERP_SIN_DIAN', 'CC_POR_INGRESAR', 'CC_SIN_WEB'];
+  const POR_CONCILIAR = ['FALTANTE', 'OTRA_EMPRESA', 'NC_SIN_ENLAZAR', 'ERP_SIN_DIAN', 'CC_POR_INGRESAR', 'CC_SIN_WEB'];
   // sin tildes, mayusculas y espacios simples (para comparar almacenes del ERP con la tabla sede_almacen)
   const normTexto = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 
@@ -367,7 +370,27 @@
       filas.push(...validas);
       resumenEmpresas.push({ nit: nitEmp, nombre: nombreEmp, periodo, contexto, desde: iniPer, hasta: finPer, ventanaErp: [iniVentana, finVentana], nDian: dPer.length, nErp: erp.filter((e) => e.fecha >= iniPer && e.fecha <= finPer).length, erpVentana: erp.length });
     }
-    return { filas, resumen: resumir(filas), empresas: resumenEmpresas, advertencias, repetidas, otrosDian: otrosDian.length };
+    // ---- (30/12/2026) INGRESADA EN LA OTRA EMPRESA: un faltante de una empresa cuyo numero (llave fuerte) esta como «ERP sin DIAN» en
+    // OTRA empresa, del mismo proveedor o por el mismo valor. Las dos filas pasan a OTRA_EMPRESA y quedan enlazadas.
+    const erpLibres = filas.filter((f) => f.estado === 'ERP_SIN_DIAN' && f.erp);
+    for (const f of filas) {
+      if (f.estado !== 'FALTANTE' || !f.dian) continue;
+      const claves = C.clavesDocumento(f.dian.numero).fuerte;
+      const cands = erpLibres.filter((g) => g.estado === 'ERP_SIN_DIAN' && g.empresa !== f.empresa && [...claves].some((k) => g.erp.claves.fuerte.has(k))
+        && (provOk(f.dian, g.erp) || valorErp(f.dian.total, g.erp)));
+      if (!cands.length) continue;
+      cands.sort((a, b) => (valorErp(f.dian.total, b.erp) ? 1 : 0) - (valorErp(f.dian.total, a.erp) ? 1 : 0));
+      const g = cands[0];
+      f.estado = 'OTRA_EMPRESA'; f.erp = g.erp; f.diferencia = difErp(f.dian.total, g.erp); f.como = 'número (otra empresa)';
+      f.aviso = 'Facturada a ' + f.empresaNombre + ' e ingresada en ' + g.empresaNombre + ' como ' + g.erp.causacion;
+      f.empresaIngreso = g.empresaNombre;
+      if (!f.sede && g.sede) { f.sede = g.sede; f.sedeId = g.sedeId; f.sedeDireccion = g.sedeDireccion; }
+      g.estado = 'OTRA_EMPRESA'; g.dian = f.dian; g.diferencia = f.diferencia; g.como = f.como; g.empresaFactura = f.empresaNombre;
+      g.aviso = 'Ingresada en ' + g.empresaNombre + ' pero la factura ' + f.dian.numero + ' está a nombre de ' + f.empresaNombre;
+      g._duplicadoDe = f;   // la misma factura vista desde la otra empresa: no se cuenta dos veces
+    }
+    const filasFin = filas.filter((f) => !f._duplicadoDe);
+    return { filas: filasFin, resumen: resumir(filasFin), empresas: resumenEmpresas, advertencias, repetidas, otrosDian: otrosDian.length };
   }
 
   function resumir(filas) {
