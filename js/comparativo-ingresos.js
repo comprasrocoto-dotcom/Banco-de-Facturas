@@ -81,7 +81,7 @@
         <td style="text-align:right;font-weight:800;color:${col}">${x.dif==null?"—":(x.dif>0?"+":"")+plata(x.dif).replace("$ -","-$ ")}</td>
         <td style="color:${col};font-weight:700;white-space:nowrap" title="${x.est.k==="sin"?"Este ingreso no tiene guardado el total del ERP (se hizo a mano o antes del 29/12/2026)":""}">${esc(x.est.txt)}</td>
         <td style="color:#6b7280">${esc(x.quien)}</td>
-        <td style="white-space:nowrap"><button class="s" style="margin:0;padding:2px 8px" title="Foto de la factura que subió la sede (para revisar el precio de cada artículo)" onclick="CompIng.foto('${esc(x.cufe)}')">📸 Foto</button>${x.pdf?` <button class="mut" style="margin:0;padding:2px 8px" title="PDF de la factura DIAN" onclick="CompIng.pdf('${esc(x.cufe)}')">📄</button>`:""}</td></tr>`;
+        <td style="white-space:nowrap"><button class="s" style="margin:0;padding:2px 8px" title="Foto de la factura que subió la sede (para revisar el precio de cada artículo)" onclick="CompIng.foto('${esc(x.cufe)}')">📸 Foto</button>${x.pdf?` <button class="mut" style="margin:0;padding:2px 8px" title="PDF de la factura DIAN" onclick="CompIng.pdf('${esc(x.cufe)}')">📄</button>`:""}${x.est.k!=="ok"?` <button class="s" style="margin:0;padding:2px 8px;background:#15803d;border-color:#15803d" title="Ya lo corregí en el ERP: escribir el total con el que quedó" onclick="CompIng.corregir('${esc(x.cufe)}')">✏️ Corregí</button>`:""}</td></tr>`;
     }).join("");
     c.innerHTML = `<details ${E.abierto?"open":""} ontoggle="CompIng.toggle(this.open)" style="border:2px solid #1e3a8a;border-radius:12px;background:#fff;padding:10px 14px">
       <summary style="cursor:pointer;font-weight:800;color:#1e3a8a;font-size:16px">📊 Comparativo de ingresos: factura DIAN vs ERP
@@ -146,10 +146,29 @@
       alert("Esta factura no tiene foto subida por la sede."+(x.pdf?" Puedes ver el PDF de la DIAN con 📄.":""));
     }catch(e){ alert("No pude buscar la foto: "+((e&&e.message)||e)); }
   }
+  // (29/12/2026) «dame la opcion de modificar cuando ya lo cambie en el erp»: se escribe el total con el que quedo en el ERP
+  // (por defecto el de la factura DIAN). Guarda facturas.total_erp y deja el cambio en el historial (de cuanto a cuanto y quien).
+  const leerPlata = t => { let x=String(t||"").replace(/[^\d.,-]/g,""); if(!x) return NaN; const i=Math.max(x.lastIndexOf("."),x.lastIndexOf(","));
+    let ent=x, dec=""; if(i>=0 && x.length-i-1!==3){ ent=x.slice(0,i); dec=x.slice(i+1); } return Number(ent.replace(/[.,]/g,"")+(dec?"."+dec:"")); };
+  async function corregir(cufe){
+    const x = E.filas.find(r=>r.cufe===cufe); if(!x) return;
+    const sug = x.dian!=null ? Math.round(x.dian).toLocaleString("es-CO") : "";
+    const v = prompt("Ya lo corregiste en el ERP.\n\n"+x.proveedor+" · factura "+x.factura+" · ingreso "+x.ingreso+"\nTotal factura DIAN: "+plata(x.dian)+"\nTotal ERP antes: "+plata(x.erp)+"\n\nEscribe el total con el que quedó ahora en el ERP:", sug);
+    if (v==null) return;
+    const n = leerPlata(v);
+    if (!isFinite(n) || n<=0){ alert("Ese valor no es un número válido."); return; }
+    const antes = x.erp;
+    const { error } = await SB.from("facturas").update({ total_erp:n, total_erp_en:new Date().toISOString() }).eq("cufe",cufe);
+    if (error){ alert("No pude guardar: "+error.message); return; }
+    try{ SB.from("historial").insert({ accion:"comparativo: total ERP corregido", detalle:(x.pedido||"")+" · "+x.proveedor+" · factura "+x.factura+" · ingreso "+x.ingreso+" · de "+(antes!=null?antes:"sin dato")+" a "+n+" (DIAN "+x.dian+")", usuario:(typeof usuario!=="undefined"&&usuario)?usuario.id:null }).then(()=>{},()=>{}); }catch(e){}
+    x.erp = n; x.dif = x.dian!=null ? Math.round((n-x.dian)*100)/100 : null; x.est = estadoDe(x);
+    pintar();
+    if (x.est.k==="dif") alert("Guardado. Todavía queda una diferencia de "+plata(x.dif)+" con la factura DIAN.");
+  }
   function pdf(cufe){ const x=E.filas.find(r=>r.cufe===cufe); if(x&&x.pdf&&typeof verPdfArchivo==="function") verPdfArchivo(x.pdf); }
 
   window.CompIng = {
-    foto, pdf,
+    foto, pdf, corregir,
     // se llama cada vez que se pinta la cola de ingresos: carga la primera vez y luego cada 5 minutos como maximo
     iniciar(){ if(!puedeVer()){ pintar(); return; } if(!E.cargado || Date.now()-E.cargado > 5*60000) cargar(); else { const c=document.getElementById("comparativoIngresos"); if(c&&!c.innerHTML) pintar(); } },
     cargar, excel,
