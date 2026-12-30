@@ -31,12 +31,12 @@
     if (E.cargando) return; E.cargando=true; E.error=""; pintar();
     try{
       if(!E.hasta) E.hasta=hoy(); if(!E.desde) E.desde=restarDias(E.hasta,7);
-      const r = await SB.from("facturas").select("cufe,documento,prefijo,folio,emisor,total,total_erp,num_ingreso,fecha_ingreso,sede_id")
+      const r = await SB.from("facturas").select("cufe,documento,prefijo,folio,emisor,total,total_erp,num_ingreso,fecha_ingreso,sede_id,archivo_pdf,archivo_recibo")
         .not("num_ingreso","is",null).gte("fecha_ingreso",E.desde).lte("fecha_ingreso",E.hasta).order("fecha_ingreso",{ascending:false}).limit(3000);
       if (r.error) throw r.error;
       const fs = (r.data||[]).filter(f => String(f.num_ingreso||"").trim());
       const cufes = fs.map(f=>f.cufe);
-      const peds = cufes.length ? await porPartes(cufes, c => SB.from("pedidos").select("numero,factura_cufe,sede_id,marca_id,proveedor_texto").in("factura_cufe",c)) : [];
+      const peds = cufes.length ? await porPartes(cufes, c => SB.from("pedidos").select("id,numero,factura_cufe,sede_id,marca_id,proveedor_texto").in("factura_cufe",c)) : [];
       const docs = cufes.length ? await porPartes(cufes, c => SB.from("ingreso_documento").select("factura_cufe,estado").eq("estado","COMPLETADO").in("factura_cufe",c)) : [];
       const pDe = new Map(); peds.forEach(p => { if(!pDe.has(p.factura_cufe)) pDe.set(p.factura_cufe,p); });
       const agente = new Set(docs.map(d=>d.factura_cufe));
@@ -45,7 +45,7 @@
         const sid = p.sede_id || f.sede_id, s = sedeDe(sid);
         const marcaId = p.marca_id!=null ? p.marca_id : (s ? s.marca_id : null);
         const dian = f.total!=null && f.total!=="" ? Number(f.total) : null, erp = f.total_erp!=null && f.total_erp!=="" ? Number(f.total_erp) : null;
-        const x = { cufe:f.cufe, fecha:String(f.fecha_ingreso||"").slice(0,10), sede:s?s.nombre:"", marcaId, pedido:p.numero||"",
+        const x = { cufe:f.cufe, pdf:f.archivo_pdf||"", recibo:f.archivo_recibo||"", pedidoId:p.id||null, fecha:String(f.fecha_ingreso||"").slice(0,10), sede:s?s.nombre:"", marcaId, pedido:p.numero||"",
           proveedor:(p.proveedor_texto||f.emisor||"").trim(), factura:f.documento||((f.prefijo||"")+(f.folio||"")), ingreso:f.num_ingreso,
           dian, erp, dif:(dian!=null&&erp!=null)?Math.round((erp-dian)*100)/100:null, quien:agente.has(f.cufe)?"Agente":"A mano" };
         x.est = estadoDe(x); return x;
@@ -80,7 +80,8 @@
         <td style="text-align:right;font-weight:700">${plata(x.erp)}</td>
         <td style="text-align:right;font-weight:800;color:${col}">${x.dif==null?"—":(x.dif>0?"+":"")+plata(x.dif).replace("$ -","-$ ")}</td>
         <td style="color:${col};font-weight:700;white-space:nowrap" title="${x.est.k==="sin"?"Este ingreso no tiene guardado el total del ERP (se hizo a mano o antes del 29/12/2026)":""}">${esc(x.est.txt)}</td>
-        <td style="color:#6b7280">${esc(x.quien)}</td></tr>`;
+        <td style="color:#6b7280">${esc(x.quien)}</td>
+        <td style="white-space:nowrap"><button class="s" style="margin:0;padding:2px 8px" title="Foto de la factura que subió la sede (para revisar el precio de cada artículo)" onclick="CompIng.foto('${esc(x.cufe)}')">📸 Foto</button>${x.pdf?` <button class="mut" style="margin:0;padding:2px 8px" title="PDF de la factura DIAN" onclick="CompIng.pdf('${esc(x.cufe)}')">📄</button>`:""}</td></tr>`;
     }).join("");
     c.innerHTML = `<details ${E.abierto?"open":""} ontoggle="CompIng.toggle(this.open)" style="border:2px solid #1e3a8a;border-radius:12px;background:#fff;padding:10px 14px">
       <summary style="cursor:pointer;font-weight:800;color:#1e3a8a;font-size:16px">📊 Comparativo de ingresos: factura DIAN vs ERP
@@ -100,7 +101,7 @@
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <thead><tr style="position:sticky;top:0;background:#1e3a8a;color:#fff;text-align:left">
             <th style="padding:6px">Fecha ingreso</th><th>Sede</th><th>Pedido</th><th>Proveedor</th><th>Factura</th><th>Ingreso ERP</th>
-            <th style="text-align:right">Total factura DIAN</th><th style="text-align:right">Total ERP</th><th style="text-align:right">Diferencia</th><th>Estado</th><th>Quién</th></tr></thead>
+            <th style="text-align:right">Total factura DIAN</th><th style="text-align:right">Total ERP</th><th style="text-align:right">Diferencia</th><th>Estado</th><th>Quién</th><th>Ver</th></tr></thead>
           <tbody>${filas}</tbody></table></div>`:""}
       <div style="font-size:12px;color:#6b7280;margin-top:6px">Diferencia = Total ERP − Total DIAN. Hasta $${TOL} se toma como redondeo. El total del ERP lo guarda el agente cada vez que ingresa una factura (desde el 29/12/2026); los ingresos hechos a mano no lo tienen.</div>
     </details>`;
@@ -129,7 +130,26 @@
     a.download = "Comparativo_ingresos_DIAN_vs_ERP_"+E.desde+"_a_"+E.hasta+".xlsx"; document.body.appendChild(a); a.click(); a.remove();
   }
 
+  // (29/12/2026) «dame la opcion de abrir la foto que sube la sede, para validar los precios de cada articulo»
+  // Foto: la que subio la sede al recibir (factura_foto del pedido amarrado); si no hay, la foto/recibo guardado en la factura.
+  async function foto(cufe){
+    const x = E.filas.find(r=>r.cufe===cufe); if(!x) return;
+    if (typeof verPdfArchivo!=="function"){ alert("No pude abrir el visor."); return; }
+    try{
+      let ids = x.pedidoId ? [x.pedidoId] : [];
+      const rp = await SB.from("pedidos").select("id").eq("factura_cufe",cufe).limit(10); (rp.data||[]).forEach(p=>{ if(!ids.includes(p.id)) ids.push(p.id); });
+      if (ids.length){
+        const r = await SB.from("factura_foto").select("foto,id").in("pedido_id",ids).not("foto","is",null).order("id",{ascending:false}).limit(1);
+        if (r.data && r.data[0]) return verPdfArchivo(r.data[0].foto);
+      }
+      if (x.recibo) return verPdfArchivo(x.recibo);
+      alert("Esta factura no tiene foto subida por la sede."+(x.pdf?" Puedes ver el PDF de la DIAN con 📄.":""));
+    }catch(e){ alert("No pude buscar la foto: "+((e&&e.message)||e)); }
+  }
+  function pdf(cufe){ const x=E.filas.find(r=>r.cufe===cufe); if(x&&x.pdf&&typeof verPdfArchivo==="function") verPdfArchivo(x.pdf); }
+
   window.CompIng = {
+    foto, pdf,
     // se llama cada vez que se pinta la cola de ingresos: carga la primera vez y luego cada 5 minutos como maximo
     iniciar(){ if(!puedeVer()){ pintar(); return; } if(!E.cargado || Date.now()-E.cargado > 5*60000) cargar(); else { const c=document.getElementById("comparativoIngresos"); if(c&&!c.innerHTML) pintar(); } },
     cargar, excel,
